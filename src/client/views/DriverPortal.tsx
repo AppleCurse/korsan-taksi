@@ -300,6 +300,19 @@ export function DriverPortal({
     refreshAll();
   }, [refreshAll]);
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const formatWaitTimer = (iso: string) => {
+    const diffSec = Math.max(0, Math.floor((nowMs - new Date(iso).getTime()) / 1000));
+    const mins = Math.floor(diffSec / 60);
+    const secs = diffSec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
   const { connected } = useRealtime(true, (ev) => {
     if (ev.type === 'pool:trip_created') {
       notify('info', 'Canlı Havuza Yeni Talep Düştü!', 'Hemen inceleyip teklif verebilirsiniz.');
@@ -325,6 +338,10 @@ export function DriverPortal({
         `Belge İnceleme Sonucu: ${d.docType}`,
         d.decision === 'APPROVED' ? 'Belgeniz onaylandı.' : 'Belgeniz reddedildi, lütfen kontrol edin.'
       );
+      refreshAll();
+    } else if (ev.type === 'ticket:updated') {
+      const d = ev.data as { subject?: string; status?: string };
+      notify('info', `Destek Talebi Güncellendi: ${d.subject ?? ''}`, `Yeni durum: ${d.status ?? ''}`);
       refreshAll();
     } else if (ev.type === 'trip:cancelled' || ev.type === 'trip:status_changed') {
       refreshAll();
@@ -733,9 +750,14 @@ export function DriverPortal({
                         >
                           <div className="space-y-2.5">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900">
-                                {trip.vehicleCategory} · {trip.isImmediate ? 'Hemen' : 'Planlı'}
-                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900">
+                                  {trip.vehicleCategory} · {trip.isImmediate ? 'Hemen' : 'Planlı'}
+                                </span>
+                                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-900 text-emerald-300 tabular-nums">
+                                  ⏱ {formatWaitTimer(trip.createdAt)}
+                                </span>
+                              </div>
                               <span className="text-xs text-slate-500">
                                 {trip.applicationCount} sürücü başvurdu
                               </span>
@@ -743,6 +765,11 @@ export function DriverPortal({
 
                             <div className="font-bold text-base text-slate-900">
                               {trip.pickupRegion} → {trip.dropoffRegion}
+                            </div>
+
+                            <div className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-600 flex items-center gap-1.5">
+                              <span>🔒</span>
+                              <span>Açık adres, yolcu telefonu ve biniş PIN'i eşleşme sonrası açılır</span>
                             </div>
 
                             <div className="flex flex-wrap gap-2 text-xs text-slate-600">
@@ -1590,26 +1617,47 @@ export function DriverPortal({
                           Profil, yasal belge meta verileri ve hakediş kayıtlarınızı görüntüleyin.
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const data = await apiRequest('/api/auth/kvkk-export');
-                            setKvkkSummaryJson(JSON.stringify(data, null, 2));
-                            notify('success', 'KVKK Veri Özetiniz Hazırlandı');
-                          } catch (err) {
-                            notify(
-                              'error',
-                              'Veri özeti alınamadı',
-                              err instanceof Error ? err.message : ''
-                            );
-                          }
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 px-3 py-2 text-xs font-semibold shrink-0"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        Verilerimi Göster
-                      </button>
+                      <div className="flex flex-wrap gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const data = await apiRequest('/api/auth/kvkk-export');
+                              setKvkkSummaryJson(JSON.stringify(data, null, 2));
+                              notify('success', 'KVKK Veri Özetiniz Hazırlandı');
+                            } catch (err) {
+                              notify(
+                                'error',
+                                'Veri özeti alınamadı',
+                                err instanceof Error ? err.message : ''
+                              );
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 px-3 py-2 text-xs font-semibold"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Verilerimi Göster
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await apiRequest('/api/auth/account', { method: 'DELETE' });
+                              notify('info', 'Hesabınız Anonimleştirildi', 'KVKK m.7 kapsamında verileriniz silindi.');
+                              onLogout();
+                            } catch (err) {
+                              notify(
+                                'error',
+                                'Hesap anonimleştirilemedi',
+                                err instanceof Error ? err.message : ''
+                              );
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 py-2 text-xs font-semibold"
+                        >
+                          Hesabı Anonimleştir (KVKK)
+                        </button>
+                      </div>
                     </div>
                     {kvkkSummaryJson && (
                       <pre className="rounded-xl bg-slate-950 text-emerald-300 p-3 text-[11px] max-h-48 overflow-auto font-mono">

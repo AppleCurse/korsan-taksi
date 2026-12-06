@@ -544,6 +544,107 @@ export function createAuthRouter(db: SQLiteDB): Router {
     });
   });
 
+  router.delete('/account', requireAuth, (req, res, next) => {
+    try {
+      const actor = req.actor!;
+      if (actor.role === 'ADMIN') {
+        throw new AppError(403, 'ADMIN_CANNOT_SELF_DELETE', 'Yönetici hesapları bu uç noktadan silinemez.');
+      }
+
+      const activePassengerTrips = Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS c FROM trip_requests
+               WHERE passenger_id = ? AND status IN ('OPEN', 'MATCHED', 'DRIVER_EN_ROUTE', 'DRIVER_ARRIVED', 'IN_PROGRESS')`
+            )
+            .get(actor.id) as Record<string, unknown>
+        ).c
+      );
+      const activeDriverMatches = Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS c FROM matches
+               WHERE driver_id = ? AND status = 'ACTIVE'`
+            )
+            .get(actor.id) as Record<string, unknown>
+        ).c
+      );
+
+      if (activePassengerTrips > 0 || activeDriverMatches > 0) {
+        throw new AppError(
+          409,
+          'ACTIVE_TRIPS_EXIST',
+          'Aktif veya açık yolculuğunuz varken hesabınızı anonimleştiremezsiniz.'
+        );
+      }
+
+      const now = new Date().toISOString();
+      const anonSuffix = actor.id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12);
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare(
+          `UPDATE users
+           SET full_name = 'Anonim Kullanıcı (KVKK)',
+               email = ?,
+               phone = ?,
+               password_hash = 'ANONYMIZED',
+               status = 'SUSPENDED',
+               email_verified = 0,
+               phone_verified = 0,
+               updated_at = ?
+           WHERE id = ?`
+        ).run(`deleted_${anonSuffix}@anon.local`, `+90000${anonSuffix.slice(0, 7)}`, now, actor.id);
+
+        if (actor.role === 'DRIVER') {
+          db.prepare('UPDATE driver_profiles SET is_online = 0, updated_at = ? WHERE user_id = ?').run(now, actor.id);
+        }
+
+        db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now, actor.id);
+
+        db.prepare(
+          `INSERT INTO security_audit_logs (id, user_id, user_role, event_type, resource_type, resource_id, reason, ip_address, user_agent, created_at)
+           VALUES (?, ?, ?, 'KVKK_ACCOUNT_ANONYMIZED', 'USER', ?, ?, ?, ?, ?)`
+        ).run(
+          `sec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          actor.id,
+          actor.role,
+          actor.id,
+          `KVKK m.7 self-service anonymization at ${now}`,
+          req.reqMeta.ipAddress,
+          req.reqMeta.userAgent,
+          now
+        );
+
+        logAuditEvent(db, {
+          actorId: actor.id,
+          actorRole: actor.role,
+          action: 'KVKK_ACCOUNT_ANONYMIZED',
+          entityType: 'USER',
+          entityId: actor.id,
+          metadata: { anonymizedAt: now },
+          ipAddress: req.reqMeta.ipAddress,
+        });
+
+        db.exec('COMMIT');
+      } catch (innerErr) {
+        db.exec('ROLLBACK');
+        throw innerErr;
+      }
+
+      res.clearCookie('ua_session');
+      res.json({
+        ok: true,
+        anonymizedAt: now,
+        message: 'Hesabınız KVKK m.7 kapsamında anonimleştirildi ve tüm oturumlarınız kapatıldı.',
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/logout', requireAuth, (req, res) => {
     if (req.rawSessionToken) {
       db.prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ?').run(

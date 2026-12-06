@@ -193,8 +193,58 @@ describe('Faz 2: Güvenli Mesajlaşma, Canlı Telemetri/Harita, Acil SOS, Makbuz
         .expect(200);
       expect(kvkkRes.body.profile.email).toBe('mert.kaya@yolcu.test');
       expect(kvkkRes.body.legalBasis).toContain('6698');
+
+      // Istanbul 12-district regionalStats check
+      expect(Array.isArray(adminDash.body.regionalStats)).toBe(true);
+      expect(adminDash.body.regionalStats.length).toBe(12);
+      const kadikoy = adminDash.body.regionalStats.find((r: { region: string }) => r.region === 'Kadıköy / Moda');
+      expect(kadikoy?.side).toBe('ANADOLU');
     } finally {
       adminWs.ws.close();
+    }
+  });
+
+  it('Destek bileti güncellendiğinde WebSocket ile kullanıcıya bildirir ve KVKK m.7 hesap anonimleştirmesini uygular', async () => {
+    const adminToken = await loginAs('operasyon@ulasimagi.test', 'Admin1234!');
+    const passengerToken = await loginAs('mert.kaya@yolcu.test', 'Yolcu1234!');
+
+    const passengerWs = await connectTestWs(ctx.baseUrl, passengerToken);
+    try {
+      const tktRes = await request(ctx.baseUrl)
+        .post('/api/trips/tickets/create')
+        .set('Authorization', `Bearer ${passengerToken}`)
+        .send({
+          category: 'ODEME',
+          subject: 'Makbuz doğrulama talebi',
+          description: 'Tamamlanan yolculuğuma ait dijital makbuz bilgisini rica ederim.',
+        })
+        .expect(201);
+
+      const ticketId = tktRes.body.ticketId as string;
+
+      await request(ctx.baseUrl)
+        .patch(`/api/admin/tickets/${ticketId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'RESOLVED', adminNotes: 'Dijital mutabakat makbuzunuz incelendi.' })
+        .expect(200);
+
+      const wsEv = await passengerWs.waitForEvent('ticket:updated');
+      expect((wsEv.data as { ticketId: string; status: string }).ticketId).toBe(ticketId);
+      expect((wsEv.data as { status: string }).status).toBe('RESOLVED');
+
+      // KVKK m.7 Self-Service Account Anonymization (idle user)
+      await request(ctx.baseUrl)
+        .delete('/api/auth/account')
+        .set('Authorization', `Bearer ${passengerToken}`)
+        .expect(200);
+
+      // Session must be revoked immediately
+      await request(ctx.baseUrl)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${passengerToken}`)
+        .expect(401);
+    } finally {
+      passengerWs.ws.close();
     }
   });
 });

@@ -674,24 +674,26 @@ export function createAdminRouter(db: SQLiteDB, hub: RealtimeHub): Router {
       const input = schema.parse(req.body);
       const now = new Date().toISOString();
 
-      const upd = db
-        .prepare(
-          `UPDATE support_tickets
-           SET status = ?, admin_notes = ?, resolved_by = ?, resolved_at = ?, updated_at = ?
-           WHERE id = ?`
-        )
-        .run(
-          input.status,
-          input.adminNotes,
-          input.status === 'RESOLVED' ? req.actor!.id : null,
-          input.status === 'RESOLVED' ? now : null,
-          now,
-          req.params.id
-        );
+      const existing = db
+        .prepare('SELECT id, user_id, subject FROM support_tickets WHERE id = ?')
+        .get(req.params.id) as { id: string; user_id: string; subject: string } | undefined;
 
-      if (upd.changes === 0) {
+      if (!existing) {
         throw new AppError(404, 'TICKET_NOT_FOUND', 'Destek kaydı bulunamadı.');
       }
+
+      db.prepare(
+        `UPDATE support_tickets
+         SET status = ?, admin_notes = ?, resolved_by = ?, resolved_at = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(
+        input.status,
+        input.adminNotes,
+        input.status === 'RESOLVED' ? req.actor!.id : null,
+        input.status === 'RESOLVED' ? now : null,
+        now,
+        req.params.id
+      );
 
       logAuditEvent(db, {
         actorId: req.actor!.id,
@@ -701,6 +703,14 @@ export function createAdminRouter(db: SQLiteDB, hub: RealtimeHub): Router {
         entityId: req.params.id,
         metadata: { status: input.status },
         ipAddress: req.reqMeta.ipAddress,
+      });
+
+      hub.sendToUser(existing.user_id, 'ticket:updated', {
+        ticketId: existing.id,
+        subject: existing.subject,
+        status: input.status,
+        adminNotes: input.adminNotes,
+        updatedAt: now,
       });
 
       res.json({ ok: true });

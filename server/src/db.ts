@@ -6,6 +6,8 @@ import { hashPassword } from './auth.js';
 import type {
   DriverProfile,
   DriverVerificationStatus,
+  SupportTicket,
+  TicketStatus,
   UserPublic,
   UserRole,
   VehicleCategory,
@@ -157,6 +159,19 @@ function initSchema(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS support_tickets (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ride_id TEXT REFERENCES rides(id) ON DELETE SET NULL,
+      category TEXT NOT NULL CHECK(category IN ('PAYMENT', 'SAFETY', 'BEHAVIOR', 'TECHNICAL', 'OTHER')),
+      subject TEXT NOT NULL,
+      description TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'IN_REVIEW', 'RESOLVED', 'REJECTED')),
+      admin_resolution TEXT,
+      created_at TEXT NOT NULL,
+      resolved_at TEXT
+    );
+
     CREATE INDEX IF NOT EXISTS idx_rides_status ON rides(status);
     CREATE INDEX IF NOT EXISTS idx_rides_passenger ON rides(passenger_id);
     CREATE INDEX IF NOT EXISTS idx_rides_driver ON rides(matched_driver_id);
@@ -164,6 +179,8 @@ function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_applications_driver ON ride_applications(driver_id);
     CREATE INDEX IF NOT EXISTS idx_transactions_ride ON transactions(ride_id);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_support_tickets_user ON support_tickets(user_id);
+    CREATE INDEX IF NOT EXISTS idx_support_tickets_status ON support_tickets(status);
   `);
 }
 
@@ -594,11 +611,29 @@ function seedIfEmpty(db: DatabaseSync): void {
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `).run('rat_seed_1', completedRideId, zeynepId, mehmetId, 5, 'Çok kibar ve dakik sürücü, teşekkürler.', nowIso);
 
+  db.prepare(`
+    INSERT INTO support_tickets (
+      id, user_id, ride_id, category, subject, description, status, admin_resolution, created_at, resolved_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    'tkt_seed_1',
+    zeynepId,
+    completedRideId,
+    'PAYMENT',
+    'Fatura / Makbuz Talebi',
+    'Üsküdar → Levent yolculuğuma ait kurumsal e-fatura PDF olarak iletilebilir mi?',
+    'OPEN',
+    null,
+    nowIso,
+    null
+  );
+
   logAudit(db, adminId, 'ADMIN', 'SYSTEM_SEEDED', 'SYSTEM', 'init', {
     passengers: 2,
     drivers: 4,
     openRides: 3,
     completedRides: 1,
+    supportTickets: 1,
   });
 }
 
@@ -664,5 +699,22 @@ export function mapDriverProfile(row: Record<string, unknown>): DriverProfile {
     isOnline: Boolean(row.is_online),
     currentRegion: String(row.current_region),
     verifiedAt: row.verified_at ? String(row.verified_at) : null,
+  };
+}
+
+export function mapSupportTicket(row: Record<string, unknown>): SupportTicket {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    userName: String(row.user_name),
+    userRole: row.user_role as UserRole,
+    rideId: row.ride_id ? String(row.ride_id) : null,
+    category: row.category as SupportTicket['category'],
+    subject: String(row.subject),
+    description: String(row.description),
+    status: row.status as TicketStatus,
+    adminResolution: row.admin_resolution ? String(row.admin_resolution) : null,
+    createdAt: String(row.created_at),
+    resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
   };
 }

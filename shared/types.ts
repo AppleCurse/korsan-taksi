@@ -200,6 +200,32 @@ export interface AdminOverviewStats {
   }>;
 }
 
+export type TicketStatus = 'OPEN' | 'IN_REVIEW' | 'RESOLVED' | 'REJECTED';
+
+export interface SupportTicket {
+  id: string;
+  userId: string;
+  userName: string;
+  userRole: UserRole;
+  rideId?: string | null;
+  category: 'PAYMENT' | 'SAFETY' | 'BEHAVIOR' | 'TECHNICAL' | 'OTHER';
+  subject: string;
+  description: string;
+  status: TicketStatus;
+  adminResolution?: string | null;
+  createdAt: string;
+  resolvedAt?: string | null;
+}
+
+export interface DriverLocationUpdate {
+  rideId: string;
+  driverId: string;
+  lat: number;
+  lng: number;
+  heading?: number;
+  updatedAt: string;
+}
+
 export type WsServerEvent =
   | { type: 'CONNECTED'; payload: { userId: string; role: UserRole } }
   | { type: 'POOL_RIDE_ADDED'; payload: AnonymizedPoolRide }
@@ -208,7 +234,9 @@ export type WsServerEvent =
   | { type: 'APPLICATION_RECEIVED'; payload: RideApplicationView }
   | { type: 'APPLICATION_ACCEPTED'; payload: { rideId: string; ride: FullRideDetails } }
   | { type: 'APPLICATION_REJECTED'; payload: { rideId: string } }
-  | { type: 'RIDE_STATUS_CHANGED'; payload: { rideId: string; status: RideStatus; ride?: FullRideDetails } };
+  | { type: 'RIDE_STATUS_CHANGED'; payload: { rideId: string; status: RideStatus; ride?: FullRideDetails } }
+  | { type: 'DRIVER_LOCATION_UPDATED'; payload: DriverLocationUpdate }
+  | { type: 'TICKET_UPDATED'; payload: SupportTicket };
 
 export const ISTANBUL_REGIONS = [
   'Kadıköy',
@@ -223,3 +251,18 @@ export const ISTANBUL_REGIONS = [
   'İstanbul Havalimanı (IST)',
   'Sabiha Gökçen Havalimanı (SAW)',
 ] as const;
+
+export const ISTANBUL_COORDS: Record<string, { lat: number; lng: number }> = {
+  'Kadıköy': { lat: 40.9904, lng: 29.0292 },
+  'Beşiktaş': { lat: 41.0422, lng: 29.0067 },
+  'Şişli': { lat: 41.0602, lng: 28.9877 },
+  'Üsküdar': { lat: 41.0234, lng: 29.0152 },
+  'Ataşehir': { lat: 40.9923, lng: 29.1244 },
+  'Taksim / Beyoğlu': { lat: 41.0370, lng: 28.9850 },
+  'Bakırköy': { lat: 40.9808, lng: 28.8772 },
+  'Sarıyer': { lat: 41.1669, lng: 29.0572 },
+  'Levent / Maslak': { lat: 41.0824, lng: 29.0113 },
+  'İstanbul Havalimanı (IST)': { lat: 41.2753, lng: 28.7519 },
+  'Sabiha Gökçen Havalimanı (SAW)': { lat: 40.8986, lng: 29.3092 },
+};
+

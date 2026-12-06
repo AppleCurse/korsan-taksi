@@ -469,4 +469,304 @@ describe('ROTA Backend API & Real-Time Matching Tests', () => {
     assert.equal(updateSettings.data.commissionRateTaxi, 0.14);
     assert.equal(updateSettings.data.commissionRateTransfer, 0.18);
   });
+
+  it('creates support tickets and resolves them with WebSocket notification', async () => {
+    const passengerLogin = await api<{ token: string; user: { id: string } }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'zeynep@rota.app', password: 'Yolcu123!' },
+    });
+    const passengerToken = passengerLogin.data.token;
+
+    const adminLogin = await api<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@rota.app', password: 'Admin123!' },
+    });
+    const adminToken = adminLogin.data.token;
+
+    const wsPassenger = await connectWs(passengerToken);
+
+    try {
+      // Seeded ticket is visible to admin and owner
+      const myInitial = await api<{ tickets: Array<{ id: string; subject: string }> }>('/api/tickets/my', {
+        token: passengerToken,
+      });
+      assert.equal(myInitial.status, 200);
+      assert.ok(myInitial.data.tickets.some((t) => t.id === 'tkt_seed_1'));
+
+      // Create a new ticket
+      const createRes = await api<{
+        ticket: { id: string; status: string; category: string; userName: string; userRole: string };
+      }>('/api/tickets', {
+        method: 'POST',
+        token: passengerToken,
+        body: {
+          rideId: 'ride_completed_1',
+          category: 'BEHAVIOR',
+          subject: 'Unutulan Eşya Bildirimi',
+          description: 'Arka koltukta siyah şemsiye unutuldu.',
+        },
+      });
+      assert.equal(createRes.status, 201);
+      assert.equal(createRes.data.ticket.status, 'OPEN');
+      assert.equal(createRes.data.ticket.userName, 'Zeynep Kaya');
+      assert.equal(createRes.data.ticket.userRole, 'PASSENGER');
+      const ticketId = createRes.data.ticket.id;
+
+      // Admin lists all tickets
+      const adminList = await api<{ tickets: Array<{ id: string; userName: string; userRole: string }> }>(
+        '/api/admin/tickets',
+        { token: adminToken }
+      );
+      assert.equal(adminList.status, 200);
+      assert.ok(adminList.data.tickets.some((t) => t.id === ticketId));
+
+      // Admin resolves ticket
+      const resolveRes = await api<{
+        ticket: { id: string; status: string; adminResolution: string; resolvedAt: string };
+      }>(`/api/admin/tickets/${ticketId}/resolve`, {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          status: 'RESOLVED',
+          adminResolution: 'Sürücü ile iletişime geçildi, şemsiye teslim edildi.',
+        },
+      });
+      assert.equal(resolveRes.status, 200);
+      assert.equal(resolveRes.data.ticket.status, 'RESOLVED');
+      assert.ok(resolveRes.data.ticket.resolvedAt);
+
+      // Passenger receives TICKET_UPDATED via WebSocket
+      const ticketEv = await waitForEvent(
+        wsPassenger.events,
+        (e) => e.type === 'TICKET_UPDATED' && e.payload.id === ticketId
+      );
+      assert.equal(ticketEv.type, 'TICKET_UPDATED');
+      if (ticketEv.type === 'TICKET_UPDATED') {
+        assert.equal(ticketEv.payload.status, 'RESOLVED');
+      }
+    } finally {
+      wsPassenger.ws.close();
+    }
+  });
+
+  it('broadcasts live driver location to matched passenger and admin while blocking unauthorized drivers', async () => {
+    const passengerLogin = await api<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'ahmet@rota.app', password: 'Yolcu123!' },
+    });
+    const passengerToken = passengerLogin.data.token;
+
+    const driver1Login = await api<{ token: string; user: { id: string } }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'emre@rota.app', password: 'Sofor123!' },
+    });
+    const driver1Token = driver1Login.data.token;
+
+    const driver2Login = await api<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'can@rota.app', password: 'Sofor123!' },
+    });
+    const driver2Token = driver2Login.data.token;
+
+    const adminLogin = await api<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@rota.app', password: 'Admin123!' },
+    });
+    const adminToken = adminLogin.data.token;
+
+    // Create ride, apply as Emre, select Emre
+    const rideRes = await api<{ ride: { id: string } }>('/api/rides', {
+      method: 'POST',
+      token: passengerToken,
+      body: {
+        pickupRegion: 'Şişli',
+        pickupAddress: 'Mecidiyeköy Meydan No: 5',
+        dropoffRegion: 'Beşiktaş',
+        dropoffAddress: 'Ortaköy Sahil No: 10',
+        category: 'TAXI',
+        estimatedDistanceKm: 7.5,
+        exactPrice: 250,
+      },
+    });
+    assert.equal(rideRes.status, 201);
+    const rideId = rideRes.data.ride.id;
+
+    const appRes = await api<{ application: { id: string } }>(`/api/rides/${rideId}/apply`, {
+      method: 'POST',
+      token: driver1Token,
+      body: { etaMinutes: 5 },
+    });
+    assert.equal(appRes.status, 201);
+
+    const selectRes = await api(`/api/rides/${rideId}/select-driver`, {
+      method: 'POST',
+      token: passengerToken,
+      body: { applicationId: appRes.data.application.id },
+    });
+    assert.equal(selectRes.status, 200);
+
+    // Unmatched driver cannot share location for this ride
+    const unauthLoc = await api('/api/driver/location', {
+      method: 'POST',
+      token: driver2Token,
+      body: { rideId, lat: 41.05, lng: 28.99 },
+    });
+    assert.equal(unauthLoc.status, 403);
+
+    const wsPassenger = await connectWs(passengerToken);
+    const wsAdmin = await connectWs(adminToken);
+
+    try {
+      const locRes = await api<{
+        ok: boolean;
+        location: { rideId: string; driverId: string; lat: number; lng: number; heading?: number };
+      }>('/api/driver/location', {
+        method: 'POST',
+        token: driver1Token,
+        body: { rideId, lat: 41.0612, lng: 28.9891, heading: 120 },
+      });
+      assert.equal(locRes.status, 200);
+      assert.equal(locRes.data.ok, true);
+      assert.equal(locRes.data.location.driverId, driver1Login.data.user.id);
+
+      const passEv = await waitForEvent(
+        wsPassenger.events,
+        (e) => e.type === 'DRIVER_LOCATION_UPDATED' && e.payload.rideId === rideId
+      );
+      assert.equal(passEv.type, 'DRIVER_LOCATION_UPDATED');
+
+      const adminEv = await waitForEvent(
+        wsAdmin.events,
+        (e) => e.type === 'DRIVER_LOCATION_UPDATED' && e.payload.rideId === rideId
+      );
+      assert.equal(adminEv.type, 'DRIVER_LOCATION_UPDATED');
+    } finally {
+      wsPassenger.ws.close();
+      wsAdmin.ws.close();
+      // Complete ride so Emre isn't left busy
+      await api(`/api/rides/${rideId}/complete`, { method: 'POST', token: driver1Token });
+    }
+  });
+
+  it('allows admin to refund a completed ride and records immutable REFUND ledger entry', async () => {
+    const adminLogin = await api<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@rota.app', password: 'Admin123!' },
+    });
+    const adminToken = adminLogin.data.token;
+
+    const refundRes = await api<{ ride: { id: string; paymentStatus: string } }>(
+      '/api/admin/rides/ride_completed_1/refund',
+      {
+        method: 'POST',
+        token: adminToken,
+        body: { reason: 'Müşteri memnuniyeti kapsamında iade' },
+      }
+    );
+    assert.equal(refundRes.status, 200);
+    assert.equal(refundRes.data.ride.paymentStatus, 'REFUNDED');
+
+    // Double refund prevented with 409
+    const doubleRefund = await api('/api/admin/rides/ride_completed_1/refund', {
+      method: 'POST',
+      token: adminToken,
+      body: { reason: 'Tekrar iade denemesi' },
+    });
+    assert.equal(doubleRefund.status, 409);
+
+    // Check REFUND transaction exists
+    const txRes = await api<{
+      transactions: Array<{ rideId: string; type: string; amount: number }>;
+    }>('/api/admin/transactions', { token: adminToken });
+    assert.equal(txRes.status, 200);
+    const refundTx = txRes.data.transactions.find(
+      (t) => t.rideId === 'ride_completed_1' && t.type === 'REFUND'
+    );
+    assert.ok(refundTx);
+    assert.equal(refundTx.amount, 340);
+  });
+
+  it('uploads driver documents safely and enforces owner/admin-only access on /api/uploads/:filename', async () => {
+    const driver1Login = await api<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'mehmet@rota.app', password: 'Sofor123!' },
+    });
+    const driver1Token = driver1Login.data.token;
+
+    const driver2Login = await api<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'can@rota.app', password: 'Sofor123!' },
+    });
+    const driver2Token = driver2Login.data.token;
+
+    const passengerLogin = await api<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'ahmet@rota.app', password: 'Yolcu123!' },
+    });
+    const passengerToken = passengerLogin.data.token;
+
+    const adminLogin = await api<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@rota.app', password: 'Admin123!' },
+    });
+    const adminToken = adminLogin.data.token;
+
+    // Invalid MIME type rejected
+    const badMime = await api('/api/driver/documents/upload', {
+      method: 'POST',
+      token: driver1Token,
+      body: {
+        docType: 'identityDocUrl',
+        fileName: '../../etc/passwd',
+        mimeType: 'text/plain',
+        contentBase64: Buffer.from('hello').toString('base64'),
+      },
+    });
+    assert.equal(badMime.status, 400);
+
+    // Valid PNG upload (even with malicious fileName, path traversal is ignored)
+    const sampleBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const uploadRes = await api<{
+      url: string;
+      driverProfile: { identityDocUrl: string };
+    }>('/api/driver/documents/upload', {
+      method: 'POST',
+      token: driver1Token,
+      body: {
+        docType: 'identityDocUrl',
+        fileName: '../../evil.png',
+        mimeType: 'image/png',
+        contentBase64: sampleBytes.toString('base64'),
+      },
+    });
+    assert.equal(uploadRes.status, 200);
+    assert.ok(uploadRes.data.url.startsWith('/api/uploads/usr_drv_mehmet-identityDocUrl-'));
+    assert.ok(uploadRes.data.url.endsWith('.png'));
+    assert.equal(uploadRes.data.driverProfile.identityDocUrl, uploadRes.data.url);
+
+    // Owner driver can fetch
+    const ownerFetch = await fetch(`${baseUrl}${uploadRes.data.url}`, {
+      headers: { Authorization: `Bearer ${driver1Token}` },
+    });
+    assert.equal(ownerFetch.status, 200);
+    assert.equal(ownerFetch.headers.get('content-type'), 'image/png');
+
+    // Admin can fetch
+    const adminFetch = await fetch(`${baseUrl}${uploadRes.data.url}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(adminFetch.status, 200);
+
+    // Another driver gets 403
+    const otherDriverFetch = await fetch(`${baseUrl}${uploadRes.data.url}`, {
+      headers: { Authorization: `Bearer ${driver2Token}` },
+    });
+    assert.equal(otherDriverFetch.status, 403);
+
+    // Passenger gets 403
+    const passengerFetch = await fetch(`${baseUrl}${uploadRes.data.url}`, {
+      headers: { Authorization: `Bearer ${passengerToken}` },
+    });
+    assert.equal(passengerFetch.status, 403);
+  });
 });

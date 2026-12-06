@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import express, { type Express, type Response } from 'express';
 import cors from 'cors';
 import type { DatabaseSync } from 'node:sqlite';
@@ -9,11 +11,14 @@ import {
   type ApplicationStatus,
   type AuditLogEntry,
   type AuthResponse,
+  type DriverLocationUpdate,
   type DriverVerificationStatus,
   type FinancialTransaction,
   type FullRideDetails,
   type RideApplicationView,
   type RideStatus,
+  type SupportTicket,
+  type TicketStatus,
   type UserRole,
   type VehicleCategory,
 } from '../../shared/types.js';
@@ -25,8 +30,42 @@ import {
   verifyPassword,
   type AuthRequest,
 } from './auth.js';
-import { logAudit, mapDriverProfile, mapUserPublic } from './db.js';
+import { logAudit, mapDriverProfile, mapSupportTicket, mapUserPublic } from './db.js';
 import type { WsManager } from './ws.js';
+
+const UPLOADS_DIR = fs.existsSync(path.resolve(process.cwd(), 'server'))
+  ? path.resolve(process.cwd(), 'server', 'uploads')
+  : path.resolve(process.cwd(), 'uploads');
+
+const DOC_TYPE_COLUMN: Record<string, string> = {
+  identityDocUrl: 'identity_doc_url',
+  driverLicenseDocUrl: 'driver_license_doc_url',
+  vehicleRegistrationDocUrl: 'vehicle_registration_doc_url',
+  insuranceDocUrl: 'insurance_doc_url',
+  transportPermitDocUrl: 'transport_permit_doc_url',
+};
+
+const MIME_TO_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'application/pdf': 'pdf',
+  'image/webp': 'webp',
+};
+
+const EXT_TO_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  pdf: 'application/pdf',
+  webp: 'image/webp',
+};
+
+const ALLOWED_TICKET_CATEGORIES = new Set<SupportTicket['category']>([
+  'PAYMENT',
+  'SAFETY',
+  'BEHAVIOR',
+  'TECHNICAL',
+  'OTHER',
+]);
 
 function maskPlate(plate: string): string {
   const parts = plate.trim().split(/\s+/);
@@ -211,9 +250,10 @@ function getApplicationView(db: DatabaseSync, applicationId: string): RideApplic
 export function createApp(db: DatabaseSync, wsManager?: WsManager): Express {
   const app = express();
   app.use(cors());
-  app.use(express.json());
+  app.use(express.json({ limit: '5mb' }));
 
   const auth = requireAuth(db);
+  const latestDriverLocations = new Map<string, DriverLocationUpdate>();
 
   // Healthcheck
   app.get('/api/health', (_req, res: Response) => {
@@ -1603,6 +1643,370 @@ export function createApp(db: DatabaseSync, wsManager?: WsManager): Express {
       commissionRateTaxi: rates.taxi,
       commissionRateTransfer: rates.transfer,
     });
+  });
+
+  // ==================== SUPPORT TICKETS ====================
+
+  app.post('/api/tickets', auth, requireRole('PASSENGER', 'DRIVER'), (req: AuthRequest, res: Response) => {
+    const { rideId, category, subject, description } = req.body ?? {};
+
+    if (!category || !ALLOWED_TICKET_CATEGORIES.has(category)) {
+      res.status(400).json({ error: 'Geçersiz destek talebi kategorisi.' });
+      return;
+    }
+
+    const cleanSubject = typeof subject === 'string' ? subject.trim() : '';
+    const cleanDescription = typeof description === 'string' ? description.trim() : '';
+    if (!cleanSubject || !cleanDescription) {
+      res.status(400).json({ error: 'Konu ve açıklama alanları zorunludur.' });
+      return;
+    }
+
+    let cleanRideId: string | null = null;
+    if (rideId !== undefined && rideId !== null && String(rideId).trim() !== '') {
+      cleanRideId = String(rideId).trim();
+      const rideExists = db.prepare('SELECT id FROM rides WHERE id = ?').get(cleanRideId);
+      if (!rideExists) {
+        res.status(404).json({ error: 'İlgili yolculuk bulunamadı.' });
+        return;
+      }
+    }
+
+    const ticketId = `tkt_${crypto.randomUUID()}`;
+    const nowIso = new Date().toISOString();
+
+    db.prepare(`
+      INSERT INTO support_tickets (
+        id, user_id, ride_id, category, subject, description, status, admin_resolution, created_at, resolved_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'OPEN', NULL, ?, NULL)
+    `).run(ticketId, req.user!.id, cleanRideId, category, cleanSubject, cleanDescription, nowIso);
+
+    logAudit(db, req.user!.id, req.user!.role, 'TICKET_CREATED', 'TICKET', ticketId, {
+      category,
+      rideId: cleanRideId,
+    });
+
+    const row = db
+      .prepare(`
+        SELECT st.*, u.full_name AS user_name, u.role AS user_role
+        FROM support_tickets st
+        JOIN users u ON u.id = st.user_id
+        WHERE st.id = ?
+      `)
+      .get(ticketId) as Record<string, unknown>;
+
+    res.status(201).json({ ticket: mapSupportTicket(row) });
+  });
+
+  app.get('/api/tickets/my', auth, (req: AuthRequest, res: Response) => {
+    const rows = db
+      .prepare(`
+        SELECT st.*, u.full_name AS user_name, u.role AS user_role
+        FROM support_tickets st
+        JOIN users u ON u.id = st.user_id
+        WHERE st.user_id = ?
+        ORDER BY st.created_at DESC
+      `)
+      .all(req.user!.id) as Array<Record<string, unknown>>;
+
+    res.json({ tickets: rows.map(mapSupportTicket) });
+  });
+
+  app.get('/api/admin/tickets', auth, requireRole('ADMIN'), (_req: AuthRequest, res: Response) => {
+    const rows = db
+      .prepare(`
+        SELECT st.*, u.full_name AS user_name, u.role AS user_role
+        FROM support_tickets st
+        JOIN users u ON u.id = st.user_id
+        ORDER BY st.created_at DESC
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    res.json({ tickets: rows.map(mapSupportTicket) });
+  });
+
+  app.post('/api/admin/tickets/:id/resolve', auth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
+    const ticketId = String(req.params.id);
+    const { status, adminResolution } = req.body ?? {};
+
+    const allowedStatuses: TicketStatus[] = ['IN_REVIEW', 'RESOLVED', 'REJECTED'];
+    if (!status || !allowedStatuses.includes(status)) {
+      res.status(400).json({ error: 'Geçersiz talep durumu (IN_REVIEW, RESOLVED veya REJECTED olmalıdır).' });
+      return;
+    }
+
+    const cleanResolution = typeof adminResolution === 'string' ? adminResolution.trim() : '';
+    if (!cleanResolution) {
+      res.status(400).json({ error: 'Yönetici çözüm açıklaması zorunludur.' });
+      return;
+    }
+
+    const existing = db.prepare('SELECT id FROM support_tickets WHERE id = ?').get(ticketId);
+    if (!existing) {
+      res.status(404).json({ error: 'Destek talebi bulunamadı.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const resolvedAt = status === 'RESOLVED' || status === 'REJECTED' ? nowIso : null;
+
+    db.prepare(`
+      UPDATE support_tickets
+      SET status = ?, admin_resolution = ?, resolved_at = ?
+      WHERE id = ?
+    `).run(status, cleanResolution, resolvedAt, ticketId);
+
+    logAudit(db, req.user!.id, 'ADMIN', 'TICKET_RESOLVED', 'TICKET', ticketId, {
+      status,
+      adminResolution: cleanResolution,
+    });
+
+    const updatedRow = db
+      .prepare(`
+        SELECT st.*, u.full_name AS user_name, u.role AS user_role
+        FROM support_tickets st
+        JOIN users u ON u.id = st.user_id
+        WHERE st.id = ?
+      `)
+      .get(ticketId) as Record<string, unknown>;
+
+    const ticket = mapSupportTicket(updatedRow);
+    wsManager?.sendToUser(ticket.userId, {
+      type: 'TICKET_UPDATED',
+      payload: ticket,
+    });
+
+    res.json({ ticket });
+  });
+
+  // ==================== REAL-TIME DRIVER LOCATION ====================
+
+  app.post('/api/driver/location', auth, requireRole('DRIVER'), (req: AuthRequest, res: Response) => {
+    const { rideId, lat, lng, heading } = req.body ?? {};
+
+    if (!rideId || typeof rideId !== 'string') {
+      res.status(400).json({ error: 'rideId zorunludur.' });
+      return;
+    }
+
+    if (typeof lat !== 'number' || !Number.isFinite(lat) || typeof lng !== 'number' || !Number.isFinite(lng)) {
+      res.status(400).json({ error: 'Geçerli enlem (lat) ve boylam (lng) koordinatları gereklidir.' });
+      return;
+    }
+
+    const ride = db
+      .prepare('SELECT id, passenger_id, matched_driver_id, status FROM rides WHERE id = ?')
+      .get(rideId) as
+      | { id: string; passenger_id: string; matched_driver_id: string | null; status: RideStatus }
+      | undefined;
+
+    if (!ride) {
+      res.status(404).json({ error: 'Yolculuk bulunamadı.' });
+      return;
+    }
+
+    if (ride.matched_driver_id !== req.user!.id) {
+      res.status(403).json({ error: 'Yalnızca eşleşen sürücü konum paylaşabilir.' });
+      return;
+    }
+
+    if (ride.status !== 'MATCHED' && ride.status !== 'IN_PROGRESS') {
+      res.status(409).json({ error: 'Konum yalnızca MATCHED veya IN_PROGRESS yolculuklarda paylaşılabilir.' });
+      return;
+    }
+
+    const location: DriverLocationUpdate = {
+      rideId: ride.id,
+      driverId: req.user!.id,
+      lat,
+      lng,
+      ...(heading !== undefined && typeof heading === 'number' && Number.isFinite(heading) ? { heading } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+
+    latestDriverLocations.set(ride.id, location);
+
+    wsManager?.sendToUser(ride.passenger_id, {
+      type: 'DRIVER_LOCATION_UPDATED',
+      payload: location,
+    });
+    wsManager?.broadcastToAdmins({
+      type: 'DRIVER_LOCATION_UPDATED',
+      payload: location,
+    });
+
+    res.json({ ok: true, location });
+  });
+
+  // ==================== ADMIN REFUND ====================
+
+  app.post('/api/admin/rides/:id/refund', auth, requireRole('ADMIN'), (req: AuthRequest, res: Response) => {
+    const rideId = String(req.params.id);
+    const { reason } = req.body ?? {};
+    const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+
+    if (!cleanReason) {
+      res.status(400).json({ error: 'İade nedeni (reason) zorunludur.' });
+      return;
+    }
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const ride = db
+        .prepare(`
+          SELECT id, passenger_id, matched_driver_id, status, payment_status, exact_price, pickup_region, dropoff_region
+          FROM rides WHERE id = ?
+        `)
+        .get(rideId) as
+        | {
+            id: string;
+            passenger_id: string;
+            matched_driver_id: string | null;
+            status: RideStatus;
+            payment_status: 'PENDING' | 'PAID' | 'REFUNDED';
+            exact_price: number;
+            pickup_region: string;
+            dropoff_region: string;
+          }
+        | undefined;
+
+      if (!ride) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: 'Yolculuk bulunamadı.' });
+        return;
+      }
+
+      if (ride.status !== 'COMPLETED' && ride.status !== 'CANCELLED') {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Yalnızca COMPLETED veya CANCELLED yolculuklar iade edilebilir.' });
+        return;
+      }
+
+      if (ride.payment_status === 'REFUNDED') {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Bu yolculuk zaten iade edilmiştir.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      db.prepare("UPDATE rides SET payment_status = 'REFUNDED' WHERE id = ?").run(rideId);
+
+      const txDriverId = ride.matched_driver_id ?? ride.passenger_id;
+      db.prepare(`
+        INSERT INTO transactions (id, ride_id, driver_id, passenger_id, type, amount, description, created_at)
+        VALUES (?, ?, ?, ?, 'REFUND', ?, ?, ?)
+      `).run(
+        `tx_${crypto.randomUUID()}`,
+        rideId,
+        txDriverId,
+        ride.passenger_id,
+        ride.exact_price,
+        `İade (${ride.pickup_region} → ${ride.dropoff_region}): ${cleanReason}`,
+        nowIso
+      );
+
+      logAudit(db, req.user!.id, 'ADMIN', 'RIDE_REFUNDED', 'RIDE', rideId, {
+        reason: cleanReason,
+        amount: ride.exact_price,
+      });
+
+      db.exec('COMMIT');
+    } catch {
+      db.exec('ROLLBACK');
+      res.status(500).json({ error: 'İade işlemi sırasında bir hata oluştu.' });
+      return;
+    }
+
+    const fullRide = getFullRideDetails(db, rideId)!;
+    res.json({ ride: fullRide });
+  });
+
+  // ==================== DOCUMENT UPLOAD & SERVING ====================
+
+  app.post('/api/driver/documents/upload', auth, requireRole('DRIVER'), (req: AuthRequest, res: Response) => {
+    const { docType, mimeType, contentBase64 } = req.body ?? {};
+
+    if (!docType || typeof docType !== 'string' || !DOC_TYPE_COLUMN[docType]) {
+      res.status(400).json({ error: 'Geçersiz belge türü (docType).' });
+      return;
+    }
+
+    if (!mimeType || typeof mimeType !== 'string' || !MIME_TO_EXT[mimeType]) {
+      res.status(400).json({ error: 'Desteklenmeyen dosya türü. Yalnızca PNG, JPEG, PDF veya WEBP yüklenebilir.' });
+      return;
+    }
+
+    if (typeof contentBase64 !== 'string' || !contentBase64.trim()) {
+      res.status(400).json({ error: 'Dosya içeriği (contentBase64) zorunludur.' });
+      return;
+    }
+
+    const cleanBase64 = contentBase64.trim().replace(/^data:[^;]+;base64,/, '');
+    const buffer = Buffer.from(cleanBase64, 'base64');
+
+    if (buffer.length === 0) {
+      res.status(400).json({ error: 'Geçersiz veya boş dosya içeriği.' });
+      return;
+    }
+
+    if (buffer.length > 2 * 1024 * 1024) {
+      res.status(400).json({ error: 'Dosya boyutu en fazla 2MB olabilir.' });
+      return;
+    }
+
+    const ext = MIME_TO_EXT[mimeType];
+    const savedName = `${req.user!.id}-${docType}-${Date.now()}.${ext}`;
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    const filePath = path.join(UPLOADS_DIR, savedName);
+    fs.writeFileSync(filePath, buffer);
+
+    const url = `/api/uploads/${savedName}`;
+    const column = DOC_TYPE_COLUMN[docType];
+    db.prepare(`UPDATE driver_profiles SET ${column} = ? WHERE user_id = ?`).run(url, req.user!.id);
+
+    logAudit(db, req.user!.id, 'DRIVER', 'DRIVER_DOCUMENT_UPLOADED', 'DRIVER', req.user!.id, {
+      docType,
+      savedName,
+      mimeType,
+      sizeBytes: buffer.length,
+    });
+
+    const updated = db
+      .prepare('SELECT * FROM driver_profiles WHERE user_id = ?')
+      .get(req.user!.id) as Record<string, unknown>;
+
+    res.json({
+      url,
+      driverProfile: mapDriverProfile(updated),
+    });
+  });
+
+  app.get('/api/uploads/:filename', auth, (req: AuthRequest, res: Response) => {
+    const rawFilename = String(req.params.filename || '');
+
+    if (!/^[a-zA-Z0-9_-]+\.(png|jpg|pdf|webp)$/.test(rawFilename)) {
+      res.status(400).json({ error: 'Geçersiz dosya adı.' });
+      return;
+    }
+
+    const isAdmin = req.user!.role === 'ADMIN';
+    const isOwnerDriver = req.user!.role === 'DRIVER' && rawFilename.startsWith(`${req.user!.id}-`);
+
+    if (!isAdmin && !isOwnerDriver) {
+      res.status(403).json({ error: 'Bu belgeye erişim yetkiniz yok.' });
+      return;
+    }
+
+    const filePath = path.join(UPLOADS_DIR, rawFilename);
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'Belge bulunamadı.' });
+      return;
+    }
+
+    const ext = rawFilename.split('.').pop() || '';
+    const contentType = EXT_TO_MIME[ext] || 'application/octet-stream';
+    res.setHeader('Content-Type', contentType);
+    res.sendFile(filePath);
   });
 
   return app;

@@ -15,6 +15,9 @@ import {
   RefreshCw,
   Loader2,
   Sliders,
+  LifeBuoy,
+  RotateCcw,
+  ExternalLink,
 } from 'lucide-react';
 import type {
   AdminOverviewStats,
@@ -22,10 +25,12 @@ import type {
   DriverVerificationStatus,
   FinancialTransaction,
   FullRideDetails,
+  SupportTicket,
+  TicketStatus,
   UserPublic,
   WsServerEvent,
 } from '../../../shared/types';
-import { adminApi, type AdminDriverItem } from '../lib/api';
+import { adminApi, ticketApi, type AdminDriverItem } from '../lib/api';
 import {
   formatDateTime,
   formatTRY,
@@ -34,6 +39,10 @@ import {
   getVerificationMeta,
 } from '../lib/format';
 import { useToast } from '../components/ToastContext';
+import {
+  getTicketCategoryLabel,
+  getTicketStatusMeta,
+} from '../components/SupportPanel';
 
 interface AdminDashboardProps {
   user: UserPublic;
@@ -43,13 +52,14 @@ interface AdminDashboardProps {
 export function AdminDashboard({ user, lastWsEvent }: AdminDashboardProps) {
   const { addToast } = useToast();
   const [activeTab, setActiveTab] = useState<
-    'overview' | 'drivers' | 'rides' | 'finance' | 'audit'
+    'overview' | 'drivers' | 'rides' | 'finance' | 'tickets' | 'audit'
   >('overview');
 
   const [stats, setStats] = useState<AdminOverviewStats | null>(null);
   const [drivers, setDrivers] = useState<AdminDriverItem[]>([]);
   const [rides, setRides] = useState<FullRideDetails[]>([]);
   const [ledger, setLedger] = useState<FinancialTransaction[]>([]);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -61,16 +71,18 @@ export function AdminDashboard({ user, lastWsEvent }: AdminDashboardProps) {
   // Ride filter
   const [rideStatusFilter, setRideStatusFilter] = useState<string>('');
 
-  // Rejection reason input
+  // Rejection reason input & ticket resolution input
   const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
+  const [ticketResolutions, setTicketResolutions] = useState<Record<string, string>>({});
 
   const fetchAll = useCallback(async () => {
     try {
-      const [ovRes, drvRes, ridesRes, ledRes, logRes] = await Promise.all([
+      const [ovRes, drvRes, ridesRes, ledRes, tktRes, logRes] = await Promise.all([
         adminApi.getOverview(),
         adminApi.getDrivers(),
         adminApi.getAllRides(),
         adminApi.getLedger(),
+        ticketApi.adminGetAll().catch(() => ({ tickets: [] as SupportTicket[] })),
         adminApi.getAuditLogs(),
       ]);
       setStats(ovRes.stats);
@@ -79,6 +91,7 @@ export function AdminDashboard({ user, lastWsEvent }: AdminDashboardProps) {
       setDrivers(drvRes.drivers);
       setRides(ridesRes.rides);
       setLedger(ledRes.transactions);
+      setTickets(tktRes.tickets);
       setAuditLogs(logRes.logs);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Admin verileri yüklenemedi.';
@@ -102,6 +115,14 @@ export function AdminDashboard({ user, lastWsEvent }: AdminDashboardProps) {
     ) {
       adminApi.getOverview().then((r) => setStats(r.stats)).catch(() => {});
       adminApi.getAllRides().then((r) => setRides(r.rides)).catch(() => {});
+    } else if (lastWsEvent.type === 'TICKET_UPDATED') {
+      const updated = lastWsEvent.payload;
+      setTickets((prev) => {
+        const exists = prev.some((t) => t.id === updated.id);
+        return exists
+          ? prev.map((t) => (t.id === updated.id ? updated : t))
+          : [updated, ...prev];
+      });
     }
   }, [lastWsEvent]);
 
@@ -155,9 +176,72 @@ export function AdminDashboard({ user, lastWsEvent }: AdminDashboardProps) {
     }
   };
 
+  const handleRefundRide = async (rideId: string) => {
+    const reason = window.prompt(
+      'İade nedenini girin:',
+      'Yolcu talebi / Operasyonel iade'
+    );
+    if (reason === null) return;
+    setBusyId(`refund-${rideId}`);
+    try {
+      const { ride } = await adminApi.refundRide(
+        rideId,
+        reason.trim() || 'Operasyonel iade'
+      );
+      setRides((prev) => prev.map((r) => (r.id === rideId ? ride : r)));
+      addToast(
+        'success',
+        'İade İşlendi',
+        `${formatTRY(ride.exactPrice)} tutarındaki yolculuk ücreti iade edildi.`
+      );
+      adminApi.getLedger().then((r) => setLedger(r.transactions)).catch(() => {});
+      adminApi.getOverview().then((r) => setStats(r.stats)).catch(() => {});
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'İade işlemi başarısız.';
+      addToast('error', 'İade Hatası', msg);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleResolveTicket = async (
+    ticketId: string,
+    status: TicketStatus
+  ) => {
+    const resolution =
+      ticketResolutions[ticketId]?.trim() ||
+      (status === 'RESOLVED'
+        ? 'Talebiniz incelenmiş ve çözüme kavuşturulmuştur.'
+        : status === 'REJECTED'
+        ? 'Talebiniz değerlendirilmiş ancak uygun görülmemiştir.'
+        : 'Talebiniz operasyon ekibi tarafından incelemeye alınmıştır.');
+    setBusyId(`ticket-${ticketId}`);
+    try {
+      const { ticket } = await ticketApi.adminResolve(
+        ticketId,
+        status,
+        resolution
+      );
+      setTickets((prev) => prev.map((t) => (t.id === ticketId ? ticket : t)));
+      addToast(
+        status === 'RESOLVED' ? 'success' : 'info',
+        'Destek Talebi Güncellendi',
+        `Durum: ${getTicketStatusMeta(status).label}`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Talep güncellenemedi.';
+      addToast('error', 'Hata', msg);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const pendingDrivers = drivers.filter(
     (d) => d.profile.verificationStatus === 'PENDING'
   );
+  const openTicketsCount = tickets.filter(
+    (t) => t.status === 'OPEN' || t.status === 'IN_REVIEW'
+  ).length;
 
   const filteredRides = rides.filter((r) =>
     rideStatusFilter ? r.status === rideStatusFilter : true
@@ -260,6 +344,11 @@ export function AdminDashboard({ user, lastWsEvent }: AdminDashboardProps) {
           },
           { id: 'rides', label: `Yolculuklar (${rides.length})`, icon: Car },
           { id: 'finance', label: 'Finans & Komisyon', icon: Wallet },
+          {
+            id: 'tickets',
+            label: `Destek Talepleri (${openTicketsCount})`,
+            icon: LifeBuoy,
+          },
           { id: 'audit', label: 'Denetim Kayıtları', icon: ScrollText },
         ].map((t) => {
           const Icon = t.icon;
@@ -414,12 +503,34 @@ export function AdminDashboard({ user, lastWsEvent }: AdminDashboardProps) {
                         <span>Belge No: {profile.licenseNumber}</span>
                       </div>
 
-                      <div className="flex flex-wrap gap-2 text-[11px] text-emerald-400">
-                        <span>✓ Kimlik</span>
-                        <span>✓ Ehliyet</span>
-                        <span>✓ Ruhsat</span>
-                        <span>✓ Sigorta</span>
-                        <span>✓ Yetki Belgesi</span>
+                      <div className="flex flex-wrap gap-2 text-[11px]">
+                        {[
+                          ['Kimlik', profile.identityDocUrl],
+                          ['Ehliyet', profile.driverLicenseDocUrl],
+                          ['Ruhsat', profile.vehicleRegistrationDocUrl],
+                          ['Sigorta', profile.insuranceDocUrl],
+                          ['Yetki Belgesi', profile.transportPermitDocUrl],
+                        ].map(([docLabel, docUrl]) =>
+                          docUrl ? (
+                            <a
+                              key={docLabel}
+                              href={docUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 hover:bg-emerald-500/20 transition-colors"
+                            >
+                              <span>✓ {docLabel}</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          ) : (
+                            <span
+                              key={docLabel}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 text-slate-500"
+                            >
+                              {docLabel} (Eksik)
+                            </span>
+                          )
+                        )}
                       </div>
                     </div>
 
@@ -513,12 +624,16 @@ export function AdminDashboard({ user, lastWsEvent }: AdminDashboardProps) {
                       <th className="py-2.5 pr-3">Şoför</th>
                       <th className="py-2.5 pr-3">Ücret</th>
                       <th className="py-2.5 pr-3">Komisyon</th>
-                      <th className="py-2.5">Tarih</th>
+                      <th className="py-2.5 pr-3">Tarih</th>
+                      <th className="py-2.5 text-right">İşlem</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
                     {filteredRides.map((r) => {
                       const meta = getRideStatusMeta(r.status);
+                      const canRefund =
+                        (r.status === 'COMPLETED' || r.status === 'CANCELLED') &&
+                        r.paymentStatus !== 'REFUNDED';
                       return (
                         <tr key={r.id} className="hover:bg-slate-900/40">
                           <td className="py-3 pr-3">
@@ -543,8 +658,27 @@ export function AdminDashboard({ user, lastWsEvent }: AdminDashboardProps) {
                           <td className="py-3 pr-3 font-semibold text-emerald-400 tabular-nums">
                             {formatTRY(r.platformCommission)}
                           </td>
-                          <td className="py-3 text-slate-400">
+                          <td className="py-3 pr-3 text-slate-400">
                             {formatDateTime(r.createdAt)}
+                          </td>
+                          <td className="py-3 text-right">
+                            {r.paymentStatus === 'REFUNDED' ? (
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                                İade Edildi
+                              </span>
+                            ) : canRefund ? (
+                              <button
+                                type="button"
+                                disabled={busyId === `refund-${r.id}`}
+                                onClick={() => handleRefundRide(r.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                İade Et
+                              </button>
+                            ) : (
+                              <span className="text-slate-600">—</span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -634,7 +768,122 @@ export function AdminDashboard({ user, lastWsEvent }: AdminDashboardProps) {
             </div>
           )}
 
-          {/* TAB 5: AUDIT LOGS */}
+          {/* TAB 5: SUPPORT TICKETS */}
+          {activeTab === 'tickets' && (
+            <div className="bg-[#111827] border border-slate-800 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <LifeBuoy className="w-4 h-4 text-sky-400" />
+                  Destek & Şikâyet Talepleri ({tickets.length})
+                </h2>
+              </div>
+
+              {tickets.length === 0 ? (
+                <div className="rounded-xl bg-[#090D16] border border-slate-800 p-8 text-center text-xs text-slate-400">
+                  Henüz açık veya geçmiş destek talebi bulunmuyor.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {tickets.map((t) => {
+                    const statusMeta = getTicketStatusMeta(t.status);
+                    return (
+                      <div
+                        key={t.id}
+                        className="bg-[#090D16] border border-slate-800 rounded-xl p-4 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                className={`text-[10px] font-semibold px-2.5 py-0.5 rounded-full ${statusMeta.className}`}
+                              >
+                                {statusMeta.label}
+                              </span>
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+                                {getTicketCategoryLabel(t.category)}
+                              </span>
+                              <span className="text-xs font-bold text-white">
+                                {t.userName} ({t.userRole === 'DRIVER' ? 'Şoför' : 'Yolcu'})
+                              </span>
+                              {t.rideId && (
+                                <span className="text-[10px] font-mono text-sky-400">
+                                  Yolculuk #{t.rideId.slice(0, 8)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-sm font-bold text-slate-100">
+                              {t.subject}
+                            </div>
+                          </div>
+                          <span className="text-[11px] text-slate-500">
+                            {formatDateTime(t.createdAt)}
+                          </span>
+                        </div>
+
+                        <p className="text-xs text-slate-300">{t.description}</p>
+
+                        {t.adminResolution && (
+                          <div className="text-xs text-emerald-300 bg-emerald-500/5 border border-emerald-500/20 rounded-lg px-3 py-2">
+                            <span className="font-semibold">Mevcut Yanıt:</span>{' '}
+                            {t.adminResolution}
+                          </div>
+                        )}
+
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-slate-800/80">
+                          <input
+                            type="text"
+                            value={ticketResolutions[t.id] ?? t.adminResolution ?? ''}
+                            onChange={(e) =>
+                              setTicketResolutions((prev) => ({
+                                ...prev,
+                                [t.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Yönetici çözüm notu yazın..."
+                            className="flex-1 rounded-lg bg-[#111827] border border-slate-800 px-3 py-2 text-xs text-slate-200"
+                          />
+                          <div className="flex items-center gap-2 shrink-0">
+                            {t.status === 'OPEN' && (
+                              <button
+                                type="button"
+                                disabled={busyId === `ticket-${t.id}`}
+                                onClick={() => handleResolveTicket(t.id, 'IN_REVIEW')}
+                                className="px-3 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold cursor-pointer"
+                              >
+                                İncelemeye Al
+                              </button>
+                            )}
+                            {t.status !== 'RESOLVED' && (
+                              <button
+                                type="button"
+                                disabled={busyId === `ticket-${t.id}`}
+                                onClick={() => handleResolveTicket(t.id, 'RESOLVED')}
+                                className="px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer"
+                              >
+                                Çözüldü
+                              </button>
+                            )}
+                            {t.status !== 'REJECTED' && (
+                              <button
+                                type="button"
+                                disabled={busyId === `ticket-${t.id}`}
+                                onClick={() => handleResolveTicket(t.id, 'REJECTED')}
+                                className="px-3 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold cursor-pointer"
+                              >
+                                Reddet
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 6: AUDIT LOGS */}
           {activeTab === 'audit' && (
             <div className="bg-[#111827] border border-slate-800 rounded-2xl p-5 space-y-4">
               <h2 className="text-base font-bold text-white">

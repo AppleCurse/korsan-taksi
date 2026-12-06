@@ -4,11 +4,14 @@ import type {
   AnonymizedPoolRide,
   AuditLogEntry,
   AuthResponse,
+  DriverLocationUpdate,
   DriverProfile,
   DriverVerificationStatus,
   FinancialTransaction,
   FullRideDetails,
   RideApplicationView,
+  SupportTicket,
+  TicketStatus,
   UserPublic,
   UserRole,
   VehicleCategory,
@@ -271,6 +274,34 @@ export const driverApi = {
       transactions: res.transactions,
     };
   },
+
+  sendLocation: (rideId: string, lat: number, lng: number, heading?: number) =>
+    apiFetch<{ ok: boolean; location?: DriverLocationUpdate }>(
+      '/api/driver/location',
+      {
+        method: 'POST',
+        body: JSON.stringify({ rideId, lat, lng, heading }),
+      }
+    ),
+
+  uploadDocument: (
+    docType:
+      | 'identity'
+      | 'driverLicense'
+      | 'vehicleRegistration'
+      | 'insurance'
+      | 'transportPermit',
+    fileName: string,
+    mimeType: string,
+    contentBase64: string
+  ) =>
+    apiFetch<{ driverProfile: DriverProfile; url?: string }>(
+      '/api/driver/documents/upload',
+      {
+        method: 'POST',
+        body: JSON.stringify({ docType, fileName, mimeType, contentBase64 }),
+      }
+    ),
 };
 
 export interface AdminDriverItem {
@@ -317,6 +348,43 @@ export const adminApi = {
 
   getAuditLogs: () =>
     apiFetch<{ logs: AuditLogEntry[] }>('/api/admin/audit-logs'),
+
+  refundRide: (rideId: string, reason: string) =>
+    apiFetch<{ ride: FullRideDetails }>(`/api/admin/rides/${rideId}/refund`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+};
+
+export interface CreateTicketPayload {
+  category: SupportTicket['category'];
+  rideId?: string;
+  subject: string;
+  description: string;
+}
+
+export const ticketApi = {
+  create: (payload: CreateTicketPayload) =>
+    apiFetch<{ ticket: SupportTicket }>('/api/tickets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getMyTickets: () =>
+    apiFetch<{ tickets: SupportTicket[] }>('/api/tickets/my'),
+
+  adminGetAll: () =>
+    apiFetch<{ tickets: SupportTicket[] }>('/api/admin/tickets'),
+
+  adminResolve: (
+    id: string,
+    status: TicketStatus,
+    adminResolution: string
+  ) =>
+    apiFetch<{ ticket: SupportTicket }>(`/api/admin/tickets/${id}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ status, adminResolution }),
+    }),
 };
 
 export type WsConnectionState = 'connected' | 'connecting' | 'disconnected';

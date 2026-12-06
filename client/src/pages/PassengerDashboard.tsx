@@ -19,9 +19,11 @@ import {
   Plus,
   RefreshCw,
   Award,
+  LifeBuoy,
 } from 'lucide-react';
 import { ISTANBUL_REGIONS } from '../../../shared/types';
 import type {
+  DriverLocationUpdate,
   FullRideDetails,
   RideApplicationView,
   UserPublic,
@@ -36,6 +38,8 @@ import {
   getRideStatusMeta,
 } from '../lib/format';
 import { useToast } from '../components/ToastContext';
+import { LiveRouteTracker } from '../components/LiveRouteTracker';
+import { SupportPanel } from '../components/SupportPanel';
 
 interface PassengerDashboardProps {
   user: UserPublic;
@@ -44,8 +48,12 @@ interface PassengerDashboardProps {
 
 export function PassengerDashboard({ user, lastWsEvent }: PassengerDashboardProps) {
   const { addToast } = useToast();
+  const [activeTab, setActiveTab] = useState<'rides' | 'support'>('rides');
   const [rides, setRides] = useState<FullRideDetails[]>([]);
   const [appsByRide, setAppsByRide] = useState<Record<string, RideApplicationView[]>>({});
+  const [driverLocations, setDriverLocations] = useState<
+    Record<string, DriverLocationUpdate>
+  >({});
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
@@ -141,6 +149,9 @@ export function PassengerDashboard({ user, lastWsEvent }: PassengerDashboardProp
     } else if (lastWsEvent.type === 'APPLICATION_ACCEPTED') {
       const { ride } = lastWsEvent.payload;
       setRides((prev) => prev.map((r) => (r.id === ride.id ? ride : r)));
+    } else if (lastWsEvent.type === 'DRIVER_LOCATION_UPDATED') {
+      const loc = lastWsEvent.payload;
+      setDriverLocations((prev) => ({ ...prev, [loc.rideId]: loc }));
     }
   }, [lastWsEvent, addToast]);
 
@@ -284,6 +295,37 @@ export function PassengerDashboard({ user, lastWsEvent }: PassengerDashboardProp
         </div>
       </div>
 
+      {/* Navigation Tabs */}
+      <div className="flex items-center gap-1.5 p-1 bg-[#111827] border border-slate-800 rounded-xl w-fit">
+        <button
+          type="button"
+          onClick={() => setActiveTab('rides')}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-2 ${
+            activeTab === 'rides'
+              ? 'bg-emerald-500 text-slate-950'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Car className="w-3.5 h-3.5" />
+          Yolculuklarım & Yeni Talep ({rides.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('support')}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-2 ${
+            activeTab === 'support'
+              ? 'bg-sky-500 text-slate-950'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <LifeBuoy className="w-3.5 h-3.5" />
+          Destek & Şikâyet
+        </button>
+      </div>
+
+      {activeTab === 'support' ? (
+        <SupportPanel rides={rides} lastWsEvent={lastWsEvent} />
+      ) : (
       <div className="grid lg:grid-cols-12 gap-6 items-start">
         {/* Left: Create Ride Request Form */}
         <div className="lg:col-span-5 bg-[#111827] border border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5">
@@ -715,6 +757,13 @@ export function PassengerDashboard({ user, lastWsEvent }: PassengerDashboardProp
                           </div>
                         </div>
 
+                        <LiveRouteTracker
+                          pickupRegion={ride.pickupRegion}
+                          dropoffRegion={ride.dropoffRegion}
+                          driverLocation={driverLocations[ride.id] ?? null}
+                          status={ride.status}
+                        />
+
                         <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-emerald-500/20">
                           {ride.status === 'IN_PROGRESS' && (
                             <button
@@ -820,6 +869,7 @@ export function PassengerDashboard({ user, lastWsEvent }: PassengerDashboardProp
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

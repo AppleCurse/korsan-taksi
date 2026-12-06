@@ -11,6 +11,7 @@ interface ConnectedClient {
 
 export interface WsManager {
   broadcastToDriversAndAdmins: (event: WsServerEvent) => void;
+  broadcastToAdmins: (event: WsServerEvent) => void;
   sendToUser: (userId: string, event: WsServerEvent) => void;
   closeAll: () => void;
   getConnectedCount: () => number;
@@ -86,6 +87,16 @@ export function createWsManager(server: HttpServer): WsManager {
       for (const set of clientsByUser.values()) {
         for (const client of set) {
           if (client.role === 'DRIVER' || client.role === 'ADMIN') {
+            sendJson(client.ws, event);
+          }
+        }
+      }
+    },
+
+    broadcastToAdmins(event: WsServerEvent) {
+      for (const set of clientsByUser.values()) {
+        for (const client of set) {
+          if (client.role === 'ADMIN') {
             sendJson(client.ws, event);
           }
         }

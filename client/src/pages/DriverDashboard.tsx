@@ -21,10 +21,14 @@ import {
   Loader2,
   RefreshCw,
   Filter,
+  Navigation,
+  Upload,
+  LifeBuoy,
 } from 'lucide-react';
-import { ISTANBUL_REGIONS } from '../../../shared/types';
+import { ISTANBUL_COORDS, ISTANBUL_REGIONS } from '../../../shared/types';
 import type {
   AnonymizedPoolRide,
+  DriverLocationUpdate,
   DriverProfile,
   FinancialTransaction,
   FullRideDetails,
@@ -42,6 +46,8 @@ import {
   getVerificationMeta,
 } from '../lib/format';
 import { useToast } from '../components/ToastContext';
+import { LiveRouteTracker } from '../components/LiveRouteTracker';
+import { SupportPanel } from '../components/SupportPanel';
 
 interface DriverDashboardProps {
   user: UserPublic;
@@ -57,7 +63,12 @@ export function DriverDashboard({
   lastWsEvent,
 }: DriverDashboardProps) {
   const { addToast } = useToast();
-  const [activeTab, setActiveTab] = useState<'pool' | 'active' | 'earnings'>('pool');
+  const [activeTab, setActiveTab] = useState<'pool' | 'active' | 'earnings' | 'support'>('pool');
+  const [simulatingRideId, setSimulatingRideId] = useState<string | null>(null);
+  const [simLocations, setSimLocations] = useState<
+    Record<string, DriverLocationUpdate>
+  >({});
+  const [uploadingDoc, setUploadingDoc] = useState<string | null>(null);
   const [poolRides, setPoolRides] = useState<AnonymizedPoolRide[]>([]);
   const [myRides, setMyRides] = useState<FullRideDetails[]>([]);
   const [myApps, setMyApps] = useState<DriverApplicationWithRide[]>([]);
@@ -99,6 +110,51 @@ export function DriverDashboard({
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  // 2-second live GPS location simulator for active ride
+  useEffect(() => {
+    if (!simulatingRideId) return;
+    const ride = myRides.find((r) => r.id === simulatingRideId);
+    if (!ride || (ride.status !== 'MATCHED' && ride.status !== 'IN_PROGRESS')) {
+      setSimulatingRideId(null);
+      return;
+    }
+
+    const start = ISTANBUL_COORDS[ride.pickupRegion] ?? { lat: 41.037, lng: 28.985 };
+    const end = ISTANBUL_COORDS[ride.dropoffRegion] ?? { lat: 41.0422, lng: 29.0067 };
+    const dLat = end.lat - start.lat;
+    const dLng = end.lng - start.lng;
+    const heading = Math.round(((Math.atan2(dLng, dLat) * 180) / Math.PI + 360) % 360);
+
+    let step = 0;
+    const sendTick = async () => {
+      const t = Math.min(1, step / 12);
+      const lat = Number((start.lat + dLat * t).toFixed(6));
+      const lng = Number((start.lng + dLng * t).toFixed(6));
+      const nowIso = new Date().toISOString();
+      setSimLocations((prev) => ({
+        ...prev,
+        [ride.id]: {
+          rideId: ride.id,
+          driverId: user.id,
+          lat,
+          lng,
+          heading,
+          updatedAt: nowIso,
+        },
+      }));
+      try {
+        await driverApi.sendLocation(ride.id, lat, lng, heading);
+      } catch {
+        // ignore transient network errors during simulation
+      }
+      step = step >= 12 ? 0 : step + 1;
+    };
+
+    sendTick();
+    const timer = window.setInterval(sendTick, 2000);
+    return () => window.clearInterval(timer);
+  }, [simulatingRideId, myRides, user.id]);
 
   const fetchAll = useCallback(async () => {
     try {
@@ -330,6 +386,53 @@ export function DriverDashboard({
     }
   };
 
+  const handleDocumentUpload = (
+    docType:
+      | 'identity'
+      | 'driverLicense'
+      | 'vehicleRegistration'
+      | 'insurance'
+      | 'transportPermit',
+    docLabel: string,
+    file: File | undefined
+  ) => {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      addToast('warning', 'Dosya Çok Büyük', 'Lütfen 5 MB altında bir dosya seçin.');
+      return;
+    }
+    setUploadingDoc(docType);
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const base64 = result.includes(',') ? result.split(',')[1] : result;
+        const { driverProfile: updated } = await driverApi.uploadDocument(
+          docType,
+          file.name,
+          file.type || 'application/octet-stream',
+          base64
+        );
+        onProfileUpdate(updated);
+        addToast(
+          'success',
+          'Belge Yüklendi',
+          `${docLabel} (${file.name}) başarıyla yüklendi.`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Belge yüklenemedi.';
+        addToast('error', 'Yükleme Hatası', msg);
+      } finally {
+        setUploadingDoc(null);
+      }
+    };
+    reader.onerror = () => {
+      setUploadingDoc(null);
+      addToast('error', 'Okuma Hatası', 'Dosya okunamadı.');
+    };
+    reader.readAsDataURL(file);
+  };
+
   const verMeta = driverProfile
     ? getVerificationMeta(driverProfile.verificationStatus)
     : getVerificationMeta('PENDING');
@@ -475,6 +578,18 @@ export function DriverDashboard({
             }`}
           >
             Belgelerim & Kazançlarım
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('support')}
+            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+              activeTab === 'support'
+                ? 'bg-sky-500 text-slate-950'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <LifeBuoy className="w-3.5 h-3.5" />
+            Destek & Şikâyet
           </button>
         </div>
 
@@ -802,18 +917,49 @@ export function DriverDashboard({
                     )}
 
                     {(ride.status === 'MATCHED' || ride.status === 'IN_PROGRESS') && (
-                      <div className="flex flex-wrap items-center justify-end gap-2">
-                        {ride.status === 'MATCHED' && (
+                      <div className="space-y-3">
+                        <LiveRouteTracker
+                          pickupRegion={ride.pickupRegion}
+                          dropoffRegion={ride.dropoffRegion}
+                          driverLocation={simLocations[ride.id] ?? null}
+                          status={ride.status}
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <button
                             type="button"
-                            disabled={busyId === `start-${ride.id}`}
-                            onClick={() => handleStartRide(ride.id)}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold cursor-pointer"
+                            onClick={() =>
+                              setSimulatingRideId((prev) =>
+                                prev === ride.id ? null : ride.id
+                              )
+                            }
+                            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                              simulatingRideId === ride.id
+                                ? 'bg-amber-500 text-slate-950 shadow-md shadow-amber-500/20'
+                                : 'bg-[#090D16] border border-sky-500/40 text-sky-400 hover:bg-sky-500/10'
+                            }`}
                           >
-                            <Play className="w-3.5 h-3.5" />
-                            Yolculuğu Başlat
+                            <Navigation
+                              className={`w-3.5 h-3.5 ${
+                                simulatingRideId === ride.id ? 'animate-pulse' : ''
+                              }`}
+                            />
+                            {simulatingRideId === ride.id
+                              ? 'Canlı Konum Gönderiliyor (Durdur)'
+                              : 'Canlı Konum Gönder (Simüle Et)'}
                           </button>
-                        )}
+
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            {ride.status === 'MATCHED' && (
+                              <button
+                                type="button"
+                                disabled={busyId === `start-${ride.id}`}
+                                onClick={() => handleStartRide(ride.id)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold cursor-pointer"
+                              >
+                                <Play className="w-3.5 h-3.5" />
+                                Yolculuğu Başlat
+                              </button>
+                            )}
                         {ride.status === 'IN_PROGRESS' && (
                           <button
                             type="button"
@@ -834,6 +980,8 @@ export function DriverDashboard({
                           <XCircle className="w-3.5 h-3.5" />
                           İptal Et
                         </button>
+                          </div>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -957,22 +1105,45 @@ export function DriverDashboard({
 
               {driverProfile && (
                 <div className="space-y-2 text-xs">
-                  {[
-                    ['Kimlik Belgesi', driverProfile.identityDocUrl],
-                    ['Sürücü Belgesi (Ehliyet)', driverProfile.driverLicenseDocUrl],
-                    ['Araç Ruhsatı', driverProfile.vehicleRegistrationDocUrl],
-                    ['Zorunlu Trafik Sigortası', driverProfile.insuranceDocUrl],
-                    ['Ticari / Yetki Belgesi', driverProfile.transportPermitDocUrl],
-                  ].map(([label, url]) => (
+                  {(
+                    [
+                      ['identity', 'Kimlik Belgesi', driverProfile.identityDocUrl],
+                      ['driverLicense', 'Sürücü Belgesi (Ehliyet)', driverProfile.driverLicenseDocUrl],
+                      ['vehicleRegistration', 'Araç Ruhsatı', driverProfile.vehicleRegistrationDocUrl],
+                      ['insurance', 'Zorunlu Trafik Sigortası', driverProfile.insuranceDocUrl],
+                      ['transportPermit', 'Ticari / Yetki Belgesi', driverProfile.transportPermitDocUrl],
+                    ] as const
+                  ).map(([docType, label, url]) => (
                     <div
-                      key={label}
-                      className="flex items-center justify-between bg-[#090D16] border border-slate-800 rounded-lg px-3 py-2"
+                      key={docType}
+                      className="flex items-center justify-between gap-2 bg-[#090D16] border border-slate-800 rounded-lg px-3 py-2"
                     >
-                      <span className="text-slate-300">{label}</span>
-                      <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        {url ? 'Yüklendi' : 'Eksik'}
-                      </span>
+                      <div className="min-w-0">
+                        <div className="text-slate-200 font-medium truncate">{label}</div>
+                        <div className="inline-flex items-center gap-1 text-[10px] text-emerald-400">
+                          <ShieldCheck className="w-3 h-3" />
+                          {url ? 'Yüklendi' : 'Eksik'}
+                        </div>
+                      </div>
+                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 cursor-pointer shrink-0 transition-colors">
+                        {uploadingDoc === docType ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-sky-400" />
+                        ) : (
+                          <Upload className="w-3 h-3 text-sky-400" />
+                        )}
+                        <span>{uploadingDoc === docType ? 'Yükleniyor...' : 'Dosya Seç'}</span>
+                        <input
+                          type="file"
+                          accept="image/*,.pdf"
+                          className="hidden"
+                          disabled={uploadingDoc === docType}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            handleDocumentUpload(docType, label, file);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
                     </div>
                   ))}
                 </div>
@@ -1023,6 +1194,11 @@ export function DriverDashboard({
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB 4: SUPPORT & DISPUTES */}
+      {activeTab === 'support' && (
+        <SupportPanel rides={myRides} lastWsEvent={lastWsEvent} />
       )}
     </div>
   );

@@ -49,6 +49,14 @@ interface DashboardData {
     environment: string;
     liveCommercialActive: boolean;
   };
+  regionalStats?: Array<{
+    region: string;
+    side: 'ANADOLU' | 'AVRUPA';
+    onlineDrivers: number;
+    openTrips: number;
+    activeTrips: number;
+    completedTrips: number;
+  }>;
 }
 
 interface AdminDocItem {
@@ -714,6 +722,90 @@ export function AdminPortal({
                     </p>
                   </div>
                 </div>
+
+                {dashboard.regionalStats && dashboard.regionalStats.length > 0 && (
+                  <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">
+                          İstanbul Canlı Bölgesel Operasyon Haritası
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          İlçe bazlı anlık çevrimiçi sürücü arzı, bekleyen talep yoğunluğu ve aktif sefer dağılımı
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3 text-[11px] text-slate-600">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500" /> Dengeli
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2 h-2 rounded-full bg-amber-500" /> Yoğun Talep
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="w-2 h-2 rounded-full bg-rose-500" /> Arz Eksik
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                      {dashboard.regionalStats.map((reg) => {
+                        const shortage = reg.openTrips > 0 && reg.onlineDrivers === 0;
+                        const busy = reg.openTrips > reg.onlineDrivers;
+                        const badgeClass = shortage
+                          ? 'bg-rose-100 text-rose-800 border-rose-200'
+                          : busy
+                            ? 'bg-amber-100 text-amber-800 border-amber-200'
+                            : 'bg-emerald-100 text-emerald-800 border-emerald-200';
+                        const badgeText = shortage
+                          ? 'Arz Eksik'
+                          : busy
+                            ? 'Yoğun Talep'
+                            : 'Dengeli';
+
+                        return (
+                          <div
+                            key={reg.region}
+                            className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="text-xs font-bold text-slate-900">{reg.region}</div>
+                                <div className="text-[10px] text-slate-500">
+                                  {reg.side === 'ANADOLU' ? 'Anadolu Yakası' : 'Avrupa Yakası'}
+                                </div>
+                              </div>
+                              <span
+                                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${badgeClass}`}
+                              >
+                                {badgeText}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+                              <div className="rounded-lg bg-white border border-slate-200 py-1.5">
+                                <div className="text-xs font-extrabold text-emerald-700">
+                                  {reg.onlineDrivers}
+                                </div>
+                                <div className="text-[10px] text-slate-500">Sürücü</div>
+                              </div>
+                              <div className="rounded-lg bg-white border border-slate-200 py-1.5">
+                                <div className="text-xs font-extrabold text-indigo-700">
+                                  {reg.openTrips}
+                                </div>
+                                <div className="text-[10px] text-slate-500">Bekleyen</div>
+                              </div>
+                              <div className="rounded-lg bg-white border border-slate-200 py-1.5">
+                                <div className="text-xs font-extrabold text-slate-800">
+                                  {reg.activeTrips}
+                                </div>
+                                <div className="text-[10px] text-slate-500">Aktif</div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

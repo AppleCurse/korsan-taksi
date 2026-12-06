@@ -4,6 +4,8 @@ import {
   AdminCommissionUpdateSchema,
   AdminReviewDocumentSchema,
   DOCUMENT_TYPES,
+  ISTANBUL_REGION_COORDS,
+  ISTANBUL_REGIONS,
   ResolveSosAlertSchema,
 } from '../../shared/contracts.js';
 import {
@@ -83,6 +85,35 @@ export function createAdminRouter(db: SQLiteDB, hub: RealtimeHub): Router {
       ).s
     );
 
+    const driverRegionRows = db
+      .prepare('SELECT current_region AS region, COUNT(*) AS cnt FROM driver_profiles WHERE is_online = 1 GROUP BY current_region')
+      .all() as Array<{ region: string; cnt: number }>;
+    const tripRegionRows = db
+      .prepare(
+        `SELECT pickup_region AS region,
+                SUM(CASE WHEN status = 'OPEN' THEN 1 ELSE 0 END) AS open_cnt,
+                SUM(CASE WHEN status IN ('MATCHED', 'DRIVER_EN_ROUTE', 'DRIVER_ARRIVED', 'IN_PROGRESS') THEN 1 ELSE 0 END) AS active_cnt,
+                SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END) AS completed_cnt
+         FROM trip_requests
+         GROUP BY pickup_region`
+      )
+      .all() as Array<{ region: string; open_cnt: number; active_cnt: number; completed_cnt: number }>;
+
+    const driverByRegion = new Map(driverRegionRows.map((r) => [r.region, Number(r.cnt)]));
+    const tripByRegion = new Map(tripRegionRows.map((r) => [r.region, r]));
+
+    const regionalStats = ISTANBUL_REGIONS.map((region) => {
+      const tripRow = tripByRegion.get(region);
+      return {
+        region,
+        side: ISTANBUL_REGION_COORDS[region]?.side ?? 'AVRUPA',
+        onlineDrivers: driverByRegion.get(region) ?? 0,
+        openTrips: Number(tripRow?.open_cnt ?? 0),
+        activeTrips: Number(tripRow?.active_cnt ?? 0),
+        completedTrips: Number(tripRow?.completed_cnt ?? 0),
+      };
+    });
+
     res.json({
       ok: true,
       kpis: {
@@ -105,6 +136,7 @@ export function createAdminRouter(db: SQLiteDB, hub: RealtimeHub): Router {
       },
       financePolicy: getFinancePolicy(db),
       paymentGateway: paymentProvider.getStatus(),
+      regionalStats,
     });
   });
 

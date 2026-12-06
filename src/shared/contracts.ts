@@ -382,6 +382,7 @@ export interface RealtimeEventPayload<T = unknown> {
     | 'trip:telemetry_updated'
     | 'match:message_created'
     | 'driver:document_reviewed'
+    | 'ticket:updated'
     | 'admin:alert'
     | 'admin:sos_alert';
   timestamp: string;

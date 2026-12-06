@@ -523,7 +523,7 @@ export function AdminPortal({
         </div>
 
         {/* Section Nav */}
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex gap-1 overflow-x-auto border-t border-slate-900">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-wrap gap-1 border-t border-slate-900">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = section === item.id;

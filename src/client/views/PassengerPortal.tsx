@@ -279,6 +279,10 @@ export function PassengerPortal({
       fetchTrips();
       if (selectedTripId) fetchOffersForTrip(selectedTripId);
       setRealtimeSignal((n) => n + 1);
+    } else if (ev.type === 'ticket:updated') {
+      const d = ev.data as { subject?: string; status?: string };
+      notify('info', `Destek Talebi Güncellendi: ${d.subject ?? ''}`, `Yeni durum: ${d.status ?? ''}`);
+      fetchSupportAndSessions();
     } else if (ev.type === 'match:message_created' || ev.type === 'trip:telemetry_updated') {
       setRealtimeSignal((n) => n + 1);
     }
@@ -1399,26 +1403,47 @@ export function PassengerPortal({
                       Platformda tutulan açık rıza, profil, oturum ve işlem kayıtlarınızı inceleyin.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const data = await apiRequest('/api/auth/kvkk-export');
-                        setKvkkSummaryJson(JSON.stringify(data, null, 2));
-                        notify('success', 'KVKK Veri Özetiniz Hazırlandı');
-                      } catch (err) {
-                        notify(
-                          'error',
-                          'Veri özeti alınamadı',
-                          err instanceof Error ? err.message : ''
-                        );
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-3 py-2 text-xs font-semibold shrink-0"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Verilerimi Göster
-                  </button>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const data = await apiRequest('/api/auth/kvkk-export');
+                          setKvkkSummaryJson(JSON.stringify(data, null, 2));
+                          notify('success', 'KVKK Veri Özetiniz Hazırlandı');
+                        } catch (err) {
+                          notify(
+                            'error',
+                            'Veri özeti alınamadı',
+                            err instanceof Error ? err.message : ''
+                          );
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-3 py-2 text-xs font-semibold"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Verilerimi Göster
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await apiRequest('/api/auth/account', { method: 'DELETE' });
+                          notify('info', 'Hesabınız Anonimleştirildi', 'KVKK m.7 kapsamında verileriniz silindi.');
+                          onLogout();
+                        } catch (err) {
+                          notify(
+                            'error',
+                            'Hesap anonimleştirilemedi',
+                            err instanceof Error ? err.message : ''
+                          );
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 py-2 text-xs font-semibold"
+                    >
+                      Hesabı Anonimleştir (KVKK)
+                    </button>
+                  </div>
                 </div>
                 {kvkkSummaryJson && (
                   <pre className="rounded-xl bg-slate-950 text-emerald-300 p-3 text-[11px] max-h-48 overflow-auto font-mono">

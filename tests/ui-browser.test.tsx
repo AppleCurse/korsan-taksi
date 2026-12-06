@@ -112,4 +112,44 @@ describe('Arayüz (React DOM) ve Canlı Backend Etkileşim Testleri', () => {
       expect(screen.getByRole('button', { name: /Belge Onayları \(4\)/i })).toBeInTheDocument();
     });
   });
+
+  it('Faz 2: Eşleşme sonrasında rota haritasını, güvenli mesajlaşmayı ve dijital mutabakat özetini çalıştırır', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Platforma Giriş Yapın/i)).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Yolcu \(Elif Yılmaz\)/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Zeynep A\./i)).toBeInTheDocument();
+    });
+
+    const selectButtons = screen.getAllByRole('button', {
+      name: /Bu Sürücüyü Seç & Eşleşmeyi Kesinleştir/i,
+    });
+    await user.click(selectButtons[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Güvenli Eşleşme İçi Mesajlaşma/i)).toBeInTheDocument();
+      expect(screen.getByText(/İstanbul Bölge & Rota Görünümü/i)).toBeInTheDocument();
+    });
+
+    const chatInput = screen.getByPlaceholderText(/Buluşma veya konum notu yazın/i);
+    await user.type(chatInput, 'Bina ana girişindeyim');
+    await user.click(screen.getByRole('button', { name: /^Gönder$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Bina ana girişindeyim/i)).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Dijital Mutabakat Özeti/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Dijital Aracılık & Emanet Mutabakat Özeti/i)).toBeInTheDocument();
+      expect(screen.getByText(/Belge No: UA-/i)).toBeInTheDocument();
+    });
+  });
 });

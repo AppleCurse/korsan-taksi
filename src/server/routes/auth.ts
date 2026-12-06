@@ -477,6 +477,73 @@ export function createAuthRouter(db: SQLiteDB): Router {
     }
   });
 
+  router.get('/kvkk-export', requireAuth, (req, res) => {
+    const actor = req.actor!;
+    const userRow = db
+      .prepare(
+        `SELECT id, role, full_name, email, phone, email_verified, phone_verified,
+                status, rating_avg, rating_count, kvkk_consent_at, created_at, updated_at
+         FROM users WHERE id = ?`
+      )
+      .get(actor.id) as Record<string, unknown>;
+
+    const activeSessions = db
+      .prepare(
+        'SELECT id, user_agent, ip_address, created_at, expires_at FROM sessions WHERE user_id = ? AND revoked_at IS NULL'
+      )
+      .all(actor.id);
+
+    const tripsAsPassenger = db
+      .prepare(
+        'SELECT id, pickup_region, dropoff_region, scheduled_at, status, created_at FROM trip_requests WHERE passenger_id = ? ORDER BY created_at DESC'
+      )
+      .all(actor.id);
+
+    const matchesAsParty = db
+      .prepare(
+        'SELECT id, trip_request_id, agreed_price_try, commission_amount_try, driver_net_amount_try, status, confirmed_at, completed_at FROM matches WHERE passenger_id = ? OR driver_id = ? ORDER BY confirmed_at DESC'
+      )
+      .all(actor.id, actor.id);
+
+    const driverDocuments =
+      actor.role === 'DRIVER'
+        ? db
+            .prepare(
+              'SELECT id, doc_type, original_name, mime_type, status, expires_at, created_at FROM driver_documents WHERE driver_id = ?'
+            )
+            .all(actor.id)
+        : [];
+
+    const tickets = db
+      .prepare(
+        'SELECT id, category, subject, status, created_at, resolved_at FROM support_tickets WHERE user_id = ? ORDER BY created_at DESC'
+      )
+      .all(actor.id);
+
+    logAuditEvent(db, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'KVKK_PERSONAL_DATA_EXPORTED',
+      entityType: 'USER',
+      entityId: actor.id,
+      metadata: { exportedAt: new Date().toISOString() },
+      ipAddress: req.reqMeta.ipAddress,
+    });
+
+    res.json({
+      ok: true,
+      exportedAt: new Date().toISOString(),
+      legalBasis: '6698 sayılı KVKK m.11 (İlgili Kişinin Bilgi Talep Etme Hakkı)',
+      retentionPolicyStatus: 'UNKNOWN — Resmi saklama ve imha süreleri hukuk müşavirliği onayına tabidir.',
+      profile: userRow,
+      activeSessions,
+      tripsAsPassenger,
+      matches: matchesAsParty,
+      driverDocuments,
+      supportTickets: tickets,
+    });
+  });
+
   router.post('/logout', requireAuth, (req, res) => {
     if (req.rawSessionToken) {
       db.prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ?').run(

@@ -209,6 +209,24 @@ export function AdminPortal({
   const [finance, setFinance] = useState<AdminFinanceData | null>(null);
   const [tickets, setTickets] = useState<AdminTicketItem[]>([]);
   const [audits, setAudits] = useState<AuditData | null>(null);
+  const [sosIncidents, setSosIncidents] = useState<
+    Array<{
+      id: string;
+      tripRequestId: string;
+      reporterName: string;
+      reporterPhone: string;
+      reporterRole: string;
+      severity: string;
+      reason: string;
+      status: string;
+      resolutionNotes: string;
+      route: string;
+      driverName: string | null;
+      plateNumber: string | null;
+      createdAt: string;
+    }>
+  >([]);
+  const [sosNotes, setSosNotes] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
 
   // Forms / Action states
@@ -221,7 +239,7 @@ export function AdminPortal({
 
   const loadAll = useCallback(async () => {
     try {
-      const [dRes, docRes, opRes, uRes, fRes, tRes, aRes] = await Promise.all([
+      const [dRes, docRes, opRes, uRes, fRes, tRes, aRes, sosRes] = await Promise.all([
         apiRequest<DashboardData>('/api/admin/dashboard'),
         apiRequest<{ documents: AdminDocItem[] }>('/api/admin/documents'),
         apiRequest<AdminOpsData>('/api/admin/operations'),
@@ -231,6 +249,23 @@ export function AdminPortal({
         apiRequest<AdminFinanceData>('/api/admin/finance'),
         apiRequest<{ tickets: AdminTicketItem[] }>('/api/admin/tickets'),
         apiRequest<AuditData>('/api/admin/audit-logs'),
+        apiRequest<{
+          incidents: Array<{
+            id: string;
+            tripRequestId: string;
+            reporterName: string;
+            reporterPhone: string;
+            reporterRole: string;
+            severity: string;
+            reason: string;
+            status: string;
+            resolutionNotes: string;
+            route: string;
+            driverName: string | null;
+            plateNumber: string | null;
+            createdAt: string;
+          }>;
+        }>('/api/admin/sos'),
       ]);
       setDashboard(dRes);
       setDocuments(docRes.documents);
@@ -239,6 +274,7 @@ export function AdminPortal({
       setFinance(fRes);
       setTickets(tRes.tickets);
       setAudits(aRes);
+      setSosIncidents(sosRes.incidents);
 
       setCommPercent(String(dRes.financePolicy.commissionRateBps / 100));
       setCancelFeeInput(String(dRes.financePolicy.cancellationFeeTry));
@@ -253,7 +289,15 @@ export function AdminPortal({
     loadAll();
   }, [loadAll]);
 
-  const { connected } = useRealtime(true, () => {
+  const { connected } = useRealtime(true, (ev) => {
+    if (ev.type === 'admin:sos_alert') {
+      const d = ev.data as { reporterName?: string; reason?: string };
+      notify(
+        'error',
+        `ACİL SOS İHBARI: ${d.reporterName ?? 'Kullanıcı'}`,
+        d.reason ?? 'Derhal inceleyiniz!'
+      );
+    }
     loadAll();
   });
 
@@ -494,7 +538,102 @@ export function AdminPortal({
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Live SOS Incident Banner */}
+        {sosIncidents.filter((s) => s.status !== 'RESOLVED').length > 0 && (
+          <div className="rounded-3xl border-2 border-rose-500 bg-rose-50 p-5 space-y-3 shadow-md">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-rose-950 font-extrabold text-sm">
+                <ShieldAlert className="w-5 h-5 text-rose-600" />
+                <span>
+                  AKTİF ACİL DURUM / SOS İHBARLARI (
+                  {sosIncidents.filter((s) => s.status !== 'RESOLVED').length})
+                </span>
+              </div>
+              <span className="text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-rose-600 text-white">
+                Öncelikli Müdahale
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              {sosIncidents
+                .filter((s) => s.status !== 'RESOLVED')
+                .map((sos) => (
+                  <div
+                    key={sos.id}
+                    className="rounded-2xl bg-white border border-rose-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-1">
+                      <div className="font-bold text-slate-900">
+                        [{sos.severity}] {sos.reporterName} ({sos.reporterRole}) · Tel:{' '}
+                        {sos.reporterPhone}
+                      </div>
+                      <div className="text-slate-700">
+                        Güzergâh: <strong>{sos.route}</strong>
+                        {sos.driverName && (
+                          <>
+                            {' '}
+                            · Sürücü: <strong>{sos.driverName}</strong> ({sos.plateNumber})
+                          </>
+                        )}
+                      </div>
+                      <div className="text-rose-800 font-semibold">Bildirim: {sos.reason}</div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={sosNotes[sos.id] ?? ''}
+                        onChange={(e) =>
+                          setSosNotes((prev) => ({ ...prev, [sos.id]: e.target.value }))
+                        }
+                        placeholder="Müdahale notu..."
+                        className="rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
+                      />
+                      {sos.status === 'OPEN' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiRequest(`/api/admin/sos/${sos.id}`, {
+                              method: 'PATCH',
+                              body: {
+                                status: 'ACKNOWLEDGED',
+                                resolutionNotes: sosNotes[sos.id] ?? 'İncelemeye alındı',
+                              },
+                            });
+                            notify('info', 'SOS ihbarı incelemeye alındı');
+                            loadAll();
+                          }}
+                          className="rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold px-3 py-1.5"
+                        >
+                          Üstlen
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiRequest(`/api/admin/sos/${sos.id}`, {
+                            method: 'PATCH',
+                            body: {
+                              status: 'RESOLVED',
+                              resolutionNotes:
+                                sosNotes[sos.id] ?? 'Taraflarla görüşüldü, güvenlik doğrulandı',
+                            },
+                          });
+                          notify('success', 'SOS ihbarı çözümlendi olarak kapatıldı');
+                          loadAll();
+                        }}
+                        className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5"
+                      >
+                        Çözümlendi Kapat
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+
         {loading ? (
           <div className="bg-white rounded-2xl p-12 text-center text-sm text-slate-500">
             Operasyon merkezi verileri yükleniyor...

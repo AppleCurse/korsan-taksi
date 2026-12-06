@@ -20,16 +20,20 @@ import {
   XCircle,
   KeyRound,
   ArrowUpDown,
+  Download,
 } from 'lucide-react';
 import {
   ISTANBUL_REGIONS,
   VEHICLE_CATEGORIES,
   VEHICLE_REQUIREMENT_OPTIONS,
+  estimateZoneRouteMetrics,
   type VehicleCategory,
 } from '../../shared/contracts.js';
 import { apiRequest } from '../lib/api.js';
 import { useRealtime } from '../lib/useRealtime.js';
 import { useToast } from '../components/ToastContext.js';
+import { IstanbulRouteMap } from '../components/IstanbulRouteMap.js';
+import { ActiveMatchWorkspace } from '../components/ActiveMatchWorkspace.js';
 import type { AuthenticatedUser } from './AuthView.js';
 
 interface PassengerTripItem {
@@ -175,12 +179,23 @@ export function PassengerPortal({
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
 
-  // Support & Sessions
+  // Support & Sessions & KVKK
   const [tickets, setTickets] = useState<TicketItem[]>([]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [ticketCategory, setTicketCategory] = useState('ODEME');
   const [ticketSubject, setTicketSubject] = useState('');
   const [ticketDescription, setTicketDescription] = useState('');
+  const [realtimeSignal, setRealtimeSignal] = useState(0);
+  const [kvkkSummaryJson, setKvkkSummaryJson] = useState<string | null>(null);
+
+  const routeSuggestion = useMemo(
+    () => estimateZoneRouteMetrics(pickupRegion, dropoffRegion, vehicleCategory),
+    [pickupRegion, dropoffRegion, vehicleCategory]
+  );
+
+  useEffect(() => {
+    setEstimatedDistanceKm(routeSuggestion.distanceKm);
+  }, [routeSuggestion.distanceKm]);
 
   const fetchTrips = useCallback(async () => {
     setLoadError(null);
@@ -263,6 +278,9 @@ export function PassengerPortal({
       }
       fetchTrips();
       if (selectedTripId) fetchOffersForTrip(selectedTripId);
+      setRealtimeSignal((n) => n + 1);
+    } else if (ev.type === 'match:message_created' || ev.type === 'trip:telemetry_updated') {
+      setRealtimeSignal((n) => n + 1);
     }
   });
 
@@ -870,6 +888,19 @@ export function PassengerPortal({
                           </div>
                         )}
 
+                        {currentSelectedTrip.match && (
+                          <ActiveMatchWorkspace
+                            tripId={currentSelectedTrip.id}
+                            pickupRegion={currentSelectedTrip.pickupRegion}
+                            dropoffRegion={currentSelectedTrip.dropoffRegion}
+                            vehicleCategory={currentSelectedTrip.vehicleCategory as VehicleCategory}
+                            tripStatus={currentSelectedTrip.status}
+                            viewerRole="PASSENGER"
+                            currentUserId={user.id}
+                            realtimeSignal={realtimeSignal}
+                          />
+                        )}
+
                         {currentSelectedTrip.status !== 'IN_PROGRESS' && (
                           <div className="flex justify-end">
                             <button
@@ -906,6 +937,36 @@ export function PassengerPortal({
                 Genel bölge ve araç gereksinimleri canlı havuzda anonim olarak paylaşılır; açık adres ve özel
                 notlarınız yalnızca seçtiğiniz sürücüye açılır.
               </p>
+            </div>
+
+            <IstanbulRouteMap
+              pickupRegion={pickupRegion}
+              dropoffRegion={dropoffRegion}
+              vehicleCategory={vehicleCategory}
+              compact
+            />
+
+            <div className="rounded-2xl bg-indigo-50/70 border border-indigo-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950">
+              <span>
+                <strong>Tahmini Bölge Mesafesi:</strong> ~{routeSuggestion.distanceKm} km (~
+                {routeSuggestion.estimatedDurationMin} dk)
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setPassengerOfferTry(
+                    String(
+                      Math.round(
+                        (routeSuggestion.suggestedMinTry + routeSuggestion.suggestedMaxTry) / 2
+                      )
+                    )
+                  )
+                }
+                className="font-semibold text-indigo-700 hover:underline"
+              >
+                Önerilen Bütçe Aralığı: {routeSuggestion.suggestedMinTry} –{' '}
+                {routeSuggestion.suggestedMaxTry} ₺ (Uygula)
+              </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1326,6 +1387,44 @@ export function PassengerPortal({
                     )}
                   </div>
                 ))}
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900">
+                      KVKK m.11 Kişisel Veri Özeti
+                    </h4>
+                    <p className="text-[11px] text-slate-500">
+                      Platformda tutulan açık rıza, profil, oturum ve işlem kayıtlarınızı inceleyin.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const data = await apiRequest('/api/auth/kvkk-export');
+                        setKvkkSummaryJson(JSON.stringify(data, null, 2));
+                        notify('success', 'KVKK Veri Özetiniz Hazırlandı');
+                      } catch (err) {
+                        notify(
+                          'error',
+                          'Veri özeti alınamadı',
+                          err instanceof Error ? err.message : ''
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-3 py-2 text-xs font-semibold shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Verilerimi Göster
+                  </button>
+                </div>
+                {kvkkSummaryJson && (
+                  <pre className="rounded-xl bg-slate-950 text-emerald-300 p-3 text-[11px] max-h-48 overflow-auto font-mono">
+                    {kvkkSummaryJson}
+                  </pre>
+                )}
               </div>
             </div>
           </div>

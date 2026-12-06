@@ -21,7 +21,13 @@ UlaşımAğı, yolculuk talebi olan yolcular ile yasal taşıma belgeleri doğru
 
 - **Yolcu Uygulaması (`PASSENGER`):** Kayıt/giriş, iletişim OTP doğrulaması, şifre sıfırlama, talep oluşturma, canlı sürücü tekliflerini karşılaştırma (fiyat/ETA/puan), sürücü seçimi, 4 haneli biniş PIN doğrulaması, canlı durum takibi, iptal/ücret kuralları, geçmiş ödemeler, değerlendirme ve destek talebi.
 - **Sürücü Uygulaması (`DRIVER`):** Kayıt/giriş, araç ve IBAN profili, 5 zorunlu yasal belgenin sihirli bayt (magic-byte) doğrulamalı yüklenmesi, çevrimiçi/çevrimdışı durumu, bölge/kategori filtreli gerçek zamanlı anonim iş havuzu, teklif verme/geri çekme, PIN ile yolculuk başlatma, durum ilerletme ve net hakediş takibi.
-- **Yönetim ve Operasyon Merkezi (`ADMIN`):** Canlı KPI panosu, belge onay/ret kuyruğu (tüm belgeler onaylandığında otomatik sürücü aktivasyonu), canlı operasyon izleme ve müdahale, kullanıcı askıya alma, komisyon/iptal politikası yönetimi, emanet/iade/hakediş mutabakatı, destek biletleri, güvenlik/denetim logları, CSV rapor indirme ve `VACUUM INTO` anlık veritabanı yedeği.
+- **Yönetim ve Operasyon Merkezi (`ADMIN`):** Canlı KPI panosu, anlık **Acil SOS İhbar ve Müdahale** panosu, belge onay/ret kuyruğu (tüm belgeler onaylandığında otomatik sürücü aktivasyonu), canlı operasyon izleme ve müdahale, kullanıcı askıya alma, komisyon/iptal politikası yönetimi, emanet/iade/hakediş mutabakatı, destek biletleri, güvenlik/denetim logları, CSV rapor indirme ve `VACUUM INTO` anlık veritabanı yedeği.
+- **Faz 2 Canlı Operasyon & Uyumluluk Modülleri:**
+  - **İstanbul Vektör Rota Haritası & Haversine Mesafe/Bütçe Motoru (`IstanbulRouteMap`):** Kıtalararası Boğaz geçişi tespiti, dinamik km/dakika ve kategori bazlı önerilen bütçe hesabı.
+  - **Canlı Sürücü Telemetrisi (`/api/trips/:id/telemetry`):** Yalnızca eşleşme kesinleştikten sonra açılan, WebSocket (`trip:telemetry_updated`) destekli canlı araç ilerleme ve kalan süre takibi.
+  - **Denetlenebilir Eşleşme İçi Mesajlaşma (`/api/trips/:id/messages`):** Aktif eşleşmede yolcu ve seçilen sürücü arasında gerçek zamanlı, tamamlandığında salt okunur arşive dönüşen güvenli mesajlaşma.
+  - **Acil Güvenlik / SOS Alarmı (`/api/trips/:id/sos` & `/api/admin/sos`):** Aktif yolculukta tek tıkla Operasyon Merkezine canlı WebSocket (`admin:sos_alert`) alarmı düşüren acil müdahale akışı.
+  - **Dijital Mutabakat Bilgi Fişi (`/api/trips/:id/receipt`) & KVKK m.11 Kişisel Veri Özeti (`/api/auth/kvkk-export`).**
 
 ```text
 ├── docs/

@@ -3,11 +3,17 @@ import {
   CancelTripSchema,
   CreateApplicationSchema,
   CreateReviewSchema,
+  CreateSosAlertSchema,
   CreateTicketSchema,
   CreateTripRequestSchema,
+  ISTANBUL_REGION_COORDS,
   SelectDriverSchema,
+  SendMatchMessageSchema,
+  UpdateTelemetrySchema,
   UpdateTripStatusSchema,
+  estimateZoneRouteMetrics,
   type ApplicationStatus,
+  type VehicleCategory,
 } from '../../shared/contracts.js';
 import { runImmediateTransaction, type SQLiteDB } from '../db/database.js';
 import type { RealtimeHub } from '../realtime/wsHub.js';
@@ -708,6 +714,599 @@ export function createTripsRouter(db: SQLiteDB, hub: RealtimeHub): Router {
       });
 
       res.status(201).json({ ok: true, reviewId });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
+   * Post-Match Audited In-App Messaging (`/api/trips/:id/messages`)
+   * Strictly accessible ONLY to matched passenger, matched driver, or ADMIN.
+   * Sending new messages is locked unless match.status === 'ACTIVE'.
+   */
+  router.get('/:id/messages', requireAuth, (req, res, next) => {
+    try {
+      const tripId = req.params.id;
+      const actor = req.actor!;
+      const match = db
+        .prepare(
+          "SELECT * FROM matches WHERE trip_request_id = ? AND status IN ('ACTIVE', 'COMPLETED') ORDER BY confirmed_at DESC LIMIT 1"
+        )
+        .get(tripId) as Record<string, unknown> | undefined;
+
+      if (!match) {
+        logSecurityEvent(db, {
+          userId: actor.id,
+          userRole: actor.role,
+          eventType: 'PRE_MATCH_CHAT_ACCESS_BLOCKED',
+          resourceType: 'TRIP_CHAT',
+          resourceId: tripId,
+          reason: 'Kesinleşmiş eşleşme olmadan mesajlaşma kanalına erişim reddedildi.',
+          ipAddress: req.reqMeta.ipAddress,
+          userAgent: req.reqMeta.userAgent,
+        });
+        throw new AppError(403, 'CHAT_REQUIRES_MATCH', 'Mesajlaşma yalnızca kesinleşmiş eşleşme sonrasında kullanılabilir.');
+      }
+
+      const isAuthorized =
+        actor.role === 'ADMIN' ||
+        String(match.passenger_id) === actor.id ||
+        String(match.driver_id) === actor.id;
+
+      if (!isAuthorized) {
+        logSecurityEvent(db, {
+          userId: actor.id,
+          userRole: actor.role,
+          eventType: 'UNAUTHORIZED_CHAT_ACCESS_BLOCKED',
+          resourceType: 'TRIP_CHAT',
+          resourceId: tripId,
+          reason: 'Eşleşme tarafı olmayan kullanıcının mesajlara erişimi engellendi.',
+          ipAddress: req.reqMeta.ipAddress,
+          userAgent: req.reqMeta.userAgent,
+        });
+        throw new AppError(403, 'FORBIDDEN_CHAT', 'Bu eşleşmenin mesajlarına erişim yetkiniz yok.');
+      }
+
+      const rows = db
+        .prepare(
+          `SELECT m.*, u.full_name AS sender_name
+           FROM match_messages m
+           JOIN users u ON u.id = m.sender_id
+           WHERE m.match_id = ?
+           ORDER BY m.created_at ASC`
+        )
+        .all(String(match.id)) as Array<Record<string, unknown>>;
+
+      res.json({
+        ok: true,
+        matchId: String(match.id),
+        chatOpen: String(match.status) === 'ACTIVE',
+        messages: rows.map((r) => ({
+          id: String(r.id),
+          matchId: String(r.match_id),
+          tripRequestId: String(r.trip_request_id),
+          senderId: String(r.sender_id),
+          senderRole: String(r.sender_role),
+          senderName: String(r.sender_name),
+          body: String(r.body),
+          createdAt: String(r.created_at),
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/:id/messages', requireAuth, writeLimiter, (req, res, next) => {
+    try {
+      const tripId = req.params.id;
+      const actor = req.actor!;
+      const input = SendMatchMessageSchema.parse(req.body);
+
+      const match = db
+        .prepare(
+          'SELECT * FROM matches WHERE trip_request_id = ? ORDER BY confirmed_at DESC LIMIT 1'
+        )
+        .get(tripId) as Record<string, unknown> | undefined;
+
+      if (!match) {
+        logSecurityEvent(db, {
+          userId: actor.id,
+          userRole: actor.role,
+          eventType: 'PRE_MATCH_CHAT_SEND_BLOCKED',
+          resourceType: 'TRIP_CHAT',
+          resourceId: tripId,
+          reason: 'Eşleşme olmadan mesaj gönderme girişimi engellendi.',
+          ipAddress: req.reqMeta.ipAddress,
+          userAgent: req.reqMeta.userAgent,
+        });
+        throw new AppError(403, 'CHAT_REQUIRES_MATCH', 'Mesaj göndermek için aktif bir eşleşme bulunmalıdır.');
+      }
+
+      const isMatchedParty =
+        (actor.role === 'PASSENGER' && String(match.passenger_id) === actor.id) ||
+        (actor.role === 'DRIVER' && String(match.driver_id) === actor.id);
+
+      if (!isMatchedParty) {
+        logSecurityEvent(db, {
+          userId: actor.id,
+          userRole: actor.role,
+          eventType: 'UNAUTHORIZED_CHAT_SEND_BLOCKED',
+          resourceType: 'TRIP_CHAT',
+          resourceId: tripId,
+          reason: 'Eşleşmeye dahil olmayan kullanıcının mesaj gönderimi engellendi.',
+          ipAddress: req.reqMeta.ipAddress,
+          userAgent: req.reqMeta.userAgent,
+        });
+        throw new AppError(403, 'FORBIDDEN_CHAT', 'Yalnızca eşleşen yolcu ve seçilen sürücü mesaj gönderebilir.');
+      }
+
+      if (String(match.status) !== 'ACTIVE') {
+        throw new AppError(
+          409,
+          'CHAT_CLOSED',
+          'Tamamlanmış veya iptal edilmiş yolculuklarda mesaj kanalı salt okunurdur.'
+        );
+      }
+
+      const msgId = createId('msg');
+      const nowIso = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO match_messages (id, match_id, trip_request_id, sender_id, sender_role, body, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(msgId, String(match.id), tripId, actor.id, actor.role, input.body, nowIso);
+
+      const payload = {
+        id: msgId,
+        matchId: String(match.id),
+        tripRequestId: tripId,
+        senderId: actor.id,
+        senderRole: actor.role,
+        senderName: actor.fullName,
+        body: input.body,
+        createdAt: nowIso,
+      };
+
+      const recipientId =
+        actor.id === String(match.passenger_id) ? String(match.driver_id) : String(match.passenger_id);
+      hub.sendToUser(recipientId, 'match:message_created', payload);
+      hub.sendToUser(actor.id, 'match:message_created', payload);
+
+      res.status(201).json({ ok: true, message: payload });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
+   * Live Driver Route Telemetry (`/api/trips/:id/telemetry`)
+   * Strictly gated to matched parties & ADMIN.
+   */
+  router.get('/:id/telemetry', requireAuth, (req, res, next) => {
+    try {
+      const tripId = req.params.id;
+      const actor = req.actor!;
+      const trip = db.prepare('SELECT * FROM trip_requests WHERE id = ?').get(tripId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!trip) {
+        throw new AppError(404, 'TRIP_NOT_FOUND', 'Yolculuk talebi bulunamadı.');
+      }
+
+      const match = db
+        .prepare(
+          "SELECT * FROM matches WHERE trip_request_id = ? AND status IN ('ACTIVE', 'COMPLETED') ORDER BY confirmed_at DESC LIMIT 1"
+        )
+        .get(tripId) as Record<string, unknown> | undefined;
+
+      if (!match) {
+        logSecurityEvent(db, {
+          userId: actor.id,
+          userRole: actor.role,
+          eventType: 'PRE_MATCH_TELEMETRY_BLOCKED',
+          resourceType: 'TRIP_TELEMETRY',
+          resourceId: tripId,
+          reason: 'Eşleşme öncesi canlı konum verisine erişim engellendi.',
+          ipAddress: req.reqMeta.ipAddress,
+          userAgent: req.reqMeta.userAgent,
+        });
+        throw new AppError(403, 'TELEMETRY_REQUIRES_MATCH', 'Canlı konum verisi yalnızca aktif eşleşmelerde açılır.');
+      }
+
+      const isAuthorized =
+        actor.role === 'ADMIN' ||
+        String(match.passenger_id) === actor.id ||
+        String(match.driver_id) === actor.id;
+
+      if (!isAuthorized) {
+        logSecurityEvent(db, {
+          userId: actor.id,
+          userRole: actor.role,
+          eventType: 'UNAUTHORIZED_TELEMETRY_BLOCKED',
+          resourceType: 'TRIP_TELEMETRY',
+          resourceId: tripId,
+          reason: 'Yetkisiz kullanıcının canlı telemetri sorgusu engellendi.',
+          ipAddress: req.reqMeta.ipAddress,
+          userAgent: req.reqMeta.userAgent,
+        });
+        throw new AppError(403, 'FORBIDDEN_TELEMETRY', 'Bu yolculuğun canlı konum verisine erişim yetkiniz yok.');
+      }
+
+      const row = db
+        .prepare('SELECT * FROM trip_telemetry WHERE match_id = ?')
+        .get(String(match.id)) as Record<string, unknown> | undefined;
+
+      const pickupCoord = ISTANBUL_REGION_COORDS[String(trip.pickup_region)] ?? {
+        lat: 41.0082,
+        lng: 28.9784,
+      };
+      const dropoffCoord = ISTANBUL_REGION_COORDS[String(trip.dropoff_region)] ?? {
+        lat: 41.0631,
+        lng: 29.0128,
+      };
+      const metrics = estimateZoneRouteMetrics(
+        String(trip.pickup_region),
+        String(trip.dropoff_region),
+        String(trip.vehicle_category) as VehicleCategory
+      );
+
+      if (!row) {
+        const defaultPct =
+          trip.status === 'COMPLETED'
+            ? 100
+            : trip.status === 'IN_PROGRESS'
+            ? 45
+            : trip.status === 'DRIVER_ARRIVED'
+            ? 15
+            : trip.status === 'DRIVER_EN_ROUTE'
+            ? 8
+            : 0;
+        const ratio = defaultPct / 100;
+        res.json({
+          ok: true,
+          telemetry: {
+            matchId: String(match.id),
+            tripRequestId: tripId,
+            lat: Number((pickupCoord.lat + (dropoffCoord.lat - pickupCoord.lat) * ratio).toFixed(5)),
+            lng: Number((pickupCoord.lng + (dropoffCoord.lng - pickupCoord.lng) * ratio).toFixed(5)),
+            progressPct: defaultPct,
+            remainingKm: Number((metrics.distanceKm * (1 - ratio)).toFixed(1)),
+            remainingEtaMin: Math.max(0, Math.round(metrics.estimatedDurationMin * (1 - ratio))),
+            speedKmh: trip.status === 'IN_PROGRESS' ? 52 : 0,
+            statusNote: 'Rota başlangıç konumu',
+            updatedAt: String(match.confirmed_at),
+          },
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        telemetry: {
+          matchId: String(row.match_id),
+          tripRequestId: String(row.trip_request_id),
+          lat: Number(row.lat),
+          lng: Number(row.lng),
+          progressPct: Number(row.progress_pct),
+          remainingKm: Number(row.remaining_km),
+          remainingEtaMin: Number(row.remaining_eta_min),
+          speedKmh: Number(row.speed_kmh),
+          statusNote: String(row.status_note),
+          updatedAt: String(row.updated_at),
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/:id/telemetry', requireAuth, requireRoles(db, 'DRIVER'), (req, res, next) => {
+    try {
+      const tripId = req.params.id;
+      const actor = req.actor!;
+      const input = UpdateTelemetrySchema.parse(req.body);
+
+      const trip = db.prepare('SELECT * FROM trip_requests WHERE id = ?').get(tripId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!trip) {
+        throw new AppError(404, 'TRIP_NOT_FOUND', 'Yolculuk talebi bulunamadı.');
+      }
+
+      const match = db
+        .prepare("SELECT * FROM matches WHERE trip_request_id = ? AND status = 'ACTIVE' LIMIT 1")
+        .get(tripId) as Record<string, unknown> | undefined;
+
+      if (!match || String(match.driver_id) !== actor.id) {
+        logSecurityEvent(db, {
+          userId: actor.id,
+          userRole: 'DRIVER',
+          eventType: 'UNAUTHORIZED_TELEMETRY_PUSH_BLOCKED',
+          resourceType: 'TRIP_TELEMETRY',
+          resourceId: tripId,
+          reason: 'Aktif eşleşmenin sürücüsü olmayan hesabın telemetri gönderimi engellendi.',
+          ipAddress: req.reqMeta.ipAddress,
+          userAgent: req.reqMeta.userAgent,
+        });
+        throw new AppError(403, 'FORBIDDEN_TELEMETRY', 'Yalnızca eşleşen aktif sürücü canlı konum güncelleyebilir.');
+      }
+
+      const pickupCoord = ISTANBUL_REGION_COORDS[String(trip.pickup_region)] ?? {
+        lat: 41.0082,
+        lng: 28.9784,
+      };
+      const dropoffCoord = ISTANBUL_REGION_COORDS[String(trip.dropoff_region)] ?? {
+        lat: 41.0631,
+        lng: 29.0128,
+      };
+      const metrics = estimateZoneRouteMetrics(
+        String(trip.pickup_region),
+        String(trip.dropoff_region),
+        String(trip.vehicle_category) as VehicleCategory
+      );
+
+      const ratio = Math.min(1, Math.max(0, input.progressPct / 100));
+      const lat =
+        input.lat ?? Number((pickupCoord.lat + (dropoffCoord.lat - pickupCoord.lat) * ratio).toFixed(5));
+      const lng =
+        input.lng ?? Number((pickupCoord.lng + (dropoffCoord.lng - pickupCoord.lng) * ratio).toFixed(5));
+      const remainingKm = Number((metrics.distanceKm * (1 - ratio)).toFixed(1));
+      const remainingEtaMin = Math.max(0, Math.round(metrics.estimatedDurationMin * (1 - ratio)));
+      const nowIso = new Date().toISOString();
+
+      db.prepare(
+        `INSERT INTO trip_telemetry
+          (match_id, trip_request_id, driver_id, lat, lng, progress_pct, remaining_km, remaining_eta_min, speed_kmh, status_note, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(match_id) DO UPDATE SET
+           lat = excluded.lat,
+           lng = excluded.lng,
+           progress_pct = excluded.progress_pct,
+           remaining_km = excluded.remaining_km,
+           remaining_eta_min = excluded.remaining_eta_min,
+           speed_kmh = excluded.speed_kmh,
+           status_note = excluded.status_note,
+           updated_at = excluded.updated_at`
+      ).run(
+        String(match.id),
+        tripId,
+        actor.id,
+        lat,
+        lng,
+        input.progressPct,
+        remainingKm,
+        remainingEtaMin,
+        input.speedKmh,
+        input.statusNote,
+        nowIso
+      );
+
+      const telemetryPayload = {
+        matchId: String(match.id),
+        tripRequestId: tripId,
+        lat,
+        lng,
+        progressPct: input.progressPct,
+        remainingKm,
+        remainingEtaMin,
+        speedKmh: input.speedKmh,
+        statusNote: input.statusNote,
+        updatedAt: nowIso,
+      };
+
+      hub.sendToUser(String(match.passenger_id), 'trip:telemetry_updated', telemetryPayload);
+      hub.sendToUser(actor.id, 'trip:telemetry_updated', telemetryPayload);
+      hub.sendToRole('ADMIN', 'trip:telemetry_updated', telemetryPayload);
+
+      res.json({ ok: true, telemetry: telemetryPayload });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
+   * Emergency Security / SOS Alert (`/api/trips/:id/sos`)
+   * Immediately records an SOS incident, creates an urgent GUVENLIK ticket, logs a security event,
+   * and broadcasts `admin:sos_alert` to all online Operations Center admins.
+   */
+  router.post('/:id/sos', requireAuth, writeLimiter, (req, res, next) => {
+    try {
+      const tripId = req.params.id;
+      const actor = req.actor!;
+      const input = CreateSosAlertSchema.parse(req.body);
+
+      const trip = db.prepare('SELECT * FROM trip_requests WHERE id = ?').get(tripId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!trip) {
+        throw new AppError(404, 'TRIP_NOT_FOUND', 'Yolculuk talebi bulunamadı.');
+      }
+
+      const match = db
+        .prepare('SELECT * FROM matches WHERE trip_request_id = ? ORDER BY confirmed_at DESC LIMIT 1')
+        .get(tripId) as Record<string, unknown> | undefined;
+
+      const isAuthorizedParty =
+        (actor.role === 'PASSENGER' && String(trip.passenger_id) === actor.id) ||
+        (actor.role === 'DRIVER' && Boolean(match) && String(match!.driver_id) === actor.id);
+
+      if (!isAuthorizedParty) {
+        logSecurityEvent(db, {
+          userId: actor.id,
+          userRole: actor.role,
+          eventType: 'UNAUTHORIZED_SOS_BLOCKED',
+          resourceType: 'TRIP_REQUEST',
+          resourceId: tripId,
+          reason: 'Yolculuğun tarafı olmayan kullanıcının SOS çağrısı engellendi.',
+          ipAddress: req.reqMeta.ipAddress,
+          userAgent: req.reqMeta.userAgent,
+        });
+        throw new AppError(403, 'FORBIDDEN_SOS', 'Yalnızca yolculuğun yolcusu veya eşleşen sürücüsü acil bildirim açabilir.');
+      }
+
+      const sosId = createId('sos');
+      const ticketId = createId('tkt');
+      const nowIso = new Date().toISOString();
+
+      runImmediateTransaction(db, () => {
+        db.prepare(
+          `INSERT INTO sos_incidents
+            (id, trip_request_id, match_id, reporter_id, reporter_role, severity, reason, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)`
+        ).run(
+          sosId,
+          tripId,
+          match ? String(match.id) : null,
+          actor.id,
+          actor.role,
+          input.severity,
+          input.reason,
+          nowIso,
+          nowIso
+        );
+
+        db.prepare(
+          `INSERT INTO support_tickets
+            (id, user_id, trip_request_id, category, subject, description, status, created_at, updated_at)
+           VALUES (?, ?, ?, 'GUVENLIK', ?, ?, 'OPEN', ?, ?)`
+        ).run(
+          ticketId,
+          actor.id,
+          tripId,
+          `[ACİL SOS - ${input.severity}] Yolculuk #${tripId.slice(-6)}`,
+          input.reason,
+          nowIso,
+          nowIso
+        );
+
+        logSecurityEvent(db, {
+          userId: actor.id,
+          userRole: actor.role,
+          eventType: 'SOS_EMERGENCY_TRIGGERED',
+          resourceType: 'SOS_INCIDENT',
+          resourceId: sosId,
+          reason: `Acil durum bildirimi (${input.severity}): ${input.reason}`,
+          ipAddress: req.reqMeta.ipAddress,
+          userAgent: req.reqMeta.userAgent,
+        });
+      });
+
+      hub.sendToRole('ADMIN', 'admin:sos_alert', {
+        sosId,
+        ticketId,
+        tripId,
+        reporterName: actor.fullName,
+        reporterRole: actor.role,
+        severity: input.severity,
+        reason: input.reason,
+        createdAt: nowIso,
+      });
+
+      res.status(201).json({
+        ok: true,
+        sosId,
+        ticketId,
+        emergencyHotlineNotice: 'Hayati tehlike durumunda derhal 112 Acil Çağrı Merkezi ile iletişime geçiniz.',
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
+   * Digital Settlement & Commission Receipt (`/api/trips/:id/receipt`)
+   * Strictly accessible ONLY to matched passenger, matched driver, or ADMIN.
+   */
+  router.get('/:id/receipt', requireAuth, (req, res, next) => {
+    try {
+      const tripId = req.params.id;
+      const actor = req.actor!;
+
+      const row = db
+        .prepare(
+          `SELECT t.*,
+                  m.id AS match_id, m.passenger_id AS m_passenger_id, m.driver_id AS m_driver_id,
+                  m.agreed_price_try, m.commission_rate_bps, m.commission_amount_try, m.driver_net_amount_try,
+                  m.status AS match_status, m.confirmed_at, m.completed_at, m.cancelled_at,
+                  pu.full_name AS passenger_name,
+                  du.full_name AS driver_name,
+                  v.brand, v.model, v.plate_number,
+                  pt.id AS tx_id, pt.provider, pt.environment, pt.provider_ref, pt.payment_method_masked,
+                  pt.status AS payment_status, pt.refunded_amount_try, pt.cancellation_fee_try,
+                  pr.status AS payout_status, pr.payout_iban_masked, pr.settled_at
+           FROM trip_requests t
+           JOIN matches m ON m.trip_request_id = t.id
+           JOIN users pu ON pu.id = m.passenger_id
+           JOIN users du ON du.id = m.driver_id
+           LEFT JOIN vehicles v ON v.driver_id = m.driver_id
+           LEFT JOIN payment_transactions pt ON pt.match_id = m.id
+           LEFT JOIN payout_records pr ON pr.match_id = m.id
+           WHERE t.id = ?
+           ORDER BY m.confirmed_at DESC LIMIT 1`
+        )
+        .get(tripId) as Record<string, unknown> | undefined;
+
+      if (!row) {
+        throw new AppError(404, 'RECEIPT_NOT_FOUND', 'Bu yolculuk için finansal mutabakat kaydı bulunamadı.');
+      }
+
+      const isAuthorized =
+        actor.role === 'ADMIN' ||
+        String(row.m_passenger_id) === actor.id ||
+        String(row.m_driver_id) === actor.id;
+
+      if (!isAuthorized) {
+        logSecurityEvent(db, {
+          userId: actor.id,
+          userRole: actor.role,
+          eventType: 'UNAUTHORIZED_RECEIPT_ACCESS_BLOCKED',
+          resourceType: 'TRIP_RECEIPT',
+          resourceId: tripId,
+          reason: 'Başka bir kullanıcıya ait mutabakat makbuzuna erişim engellendi.',
+          ipAddress: req.reqMeta.ipAddress,
+          userAgent: req.reqMeta.userAgent,
+        });
+        throw new AppError(403, 'FORBIDDEN_RECEIPT', 'Bu işlem makbuzunu görüntüleme yetkiniz yok.');
+      }
+
+      res.json({
+        ok: true,
+        receipt: {
+          receiptNo: `UA-${String(row.match_id).slice(-8).toUpperCase()}`,
+          tripId: String(row.id),
+          matchId: String(row.match_id),
+          tripStatus: String(row.status),
+          matchStatus: String(row.match_status),
+          pickupRegion: String(row.pickup_region),
+          dropoffRegion: String(row.dropoff_region),
+          vehicleCategory: String(row.vehicle_category),
+          passengerNameMasked: maskDriverNameBeforeMatch(String(row.passenger_name)),
+          driverName: String(row.driver_name),
+          vehicleSummary: row.brand ? `${row.brand} ${row.model} (${row.plate_number})` : '-',
+          confirmedAt: String(row.confirmed_at),
+          completedAt: row.completed_at ? String(row.completed_at) : null,
+          cancelledAt: row.cancelled_at ? String(row.cancelled_at) : null,
+          financials: {
+            currency: 'TRY',
+            grossAmountTry: Number(row.agreed_price_try),
+            commissionRatePct: Number(row.commission_rate_bps) / 100,
+            commissionAmountTry: Number(row.commission_amount_try),
+            driverNetAmountTry: Number(row.driver_net_amount_try),
+            refundedAmountTry: Number(row.refunded_amount_try ?? 0),
+            cancellationFeeTry: Number(row.cancellation_fee_try ?? 0),
+            paymentStatus: String(row.payment_status ?? 'AUTHORIZED'),
+            paymentProvider: String(row.provider ?? 'test_escrow_gateway'),
+            paymentEnvironment: String(row.environment ?? 'TEST'),
+            providerReference: String(row.provider_ref ?? '-'),
+            paymentMethodMasked: String(row.payment_method_masked ?? '-'),
+            payoutStatus: row.payout_status ? String(row.payout_status) : 'YOK',
+            payoutIbanMasked: row.payout_iban_masked ? String(row.payout_iban_masked) : null,
+            payoutSettledAt: row.settled_at ? String(row.settled_at) : null,
+          },
+          legalDisclaimer:
+            'PİLOT / TEST BİLGİ FİŞİ: Bu belge yalnızca dijital aracılık ve test emanet mutabakat özeti niteliğindedir; VUK kapsamında resmi e-Arşiv Fatura veya ÖKC fişi yerine geçmez (Vergi/e-Belge entegrasyonu: UNKNOWN).',
+        },
+      });
     } catch (err) {
       next(err);
     }

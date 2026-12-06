@@ -71,6 +71,86 @@ export const ISTANBUL_REGIONS = [
   'Başakşehir / İkitelli',
 ] as const;
 
+export interface RegionCoordInfo {
+  lat: number;
+  lng: number;
+  side: 'ANADOLU' | 'AVRUPA';
+  shortLabel: string;
+}
+
+export const ISTANBUL_REGION_COORDS: Record<string, RegionCoordInfo> = {
+  'Kadıköy / Moda': { lat: 40.9862, lng: 29.0287, side: 'ANADOLU', shortLabel: 'Kadıköy' },
+  'Üsküdar / Altunizade': { lat: 41.0226, lng: 29.0389, side: 'ANADOLU', shortLabel: 'Üsküdar' },
+  'Ataşehir / Finans Merkezi': { lat: 40.9923, lng: 29.1135, side: 'ANADOLU', shortLabel: 'Ataşehir' },
+  'Pendik / Sabiha Gökçen Havalimanı': { lat: 40.8986, lng: 29.3092, side: 'ANADOLU', shortLabel: 'SAW Havalimanı' },
+  'Beşiktaş / Levent': { lat: 41.0631, lng: 29.0128, side: 'AVRUPA', shortLabel: 'Beşiktaş' },
+  'Şişli / Mecidiyeköy': { lat: 41.0647, lng: 28.9918, side: 'AVRUPA', shortLabel: 'Şişli' },
+  'Beyoğlu / Taksim': { lat: 41.0369, lng: 28.985, side: 'AVRUPA', shortLabel: 'Taksim' },
+  'Sarıyer / Maslak': { lat: 41.1126, lng: 29.0214, side: 'AVRUPA', shortLabel: 'Maslak' },
+  'Bakırköy / Yeşilköy': { lat: 40.9792, lng: 28.8517, side: 'AVRUPA', shortLabel: 'Bakırköy' },
+  'Arnavutköy / İstanbul Havalimanı': { lat: 41.2599, lng: 28.7427, side: 'AVRUPA', shortLabel: 'İST Havalimanı' },
+  'Fatih / Tarihi Yarımada': { lat: 41.0122, lng: 28.955, side: 'AVRUPA', shortLabel: 'Fatih' },
+  'Başakşehir / İkitelli': { lat: 41.0931, lng: 28.802, side: 'AVRUPA', shortLabel: 'Başakşehir' },
+};
+
+export function estimateZoneRouteMetrics(
+  pickupRegion: string,
+  dropoffRegion: string,
+  category: VehicleCategory = 'STANDART'
+): {
+  distanceKm: number;
+  estimatedDurationMin: number;
+  suggestedMinTry: number;
+  suggestedMaxTry: number;
+  crossesBosphorus: boolean;
+} {
+  const from = ISTANBUL_REGION_COORDS[pickupRegion];
+  const to = ISTANBUL_REGION_COORDS[dropoffRegion];
+  if (!from || !to) {
+    return {
+      distanceKm: 15,
+      estimatedDurationMin: 26,
+      suggestedMinTry: 420,
+      suggestedMaxTry: 580,
+      crossesBosphorus: false,
+    };
+  }
+  if (pickupRegion === dropoffRegion) {
+    const mult = category === 'VIP_MINIVAN' ? 1.65 : category === 'KONFOR' ? 1.25 : category === 'ENGELSIZ' ? 1.3 : 1;
+    return {
+      distanceKm: 5,
+      estimatedDurationMin: 14,
+      suggestedMinTry: Math.round(220 * mult),
+      suggestedMaxTry: Math.round(320 * mult),
+      crossesBosphorus: false,
+    };
+  }
+
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(to.lat - from.lat);
+  const dLng = toRad(to.lng - from.lng);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(from.lat)) * Math.cos(toRad(to.lat)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const straightKm = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const crossesBosphorus = from.side !== to.side;
+  const roadKm = Math.max(4, Math.round(straightKm * 1.35 + (crossesBosphorus ? 3.5 : 0)));
+  const estimatedDurationMin = Math.max(12, Math.round(roadKm * 1.75 + (crossesBosphorus ? 8 : 4)));
+
+  const catMultiplier =
+    category === 'VIP_MINIVAN' ? 1.65 : category === 'KONFOR' ? 1.25 : category === 'ENGELSIZ' ? 1.3 : 1.0;
+  const baseFare = (120 + roadKm * 24 + (crossesBosphorus ? 85 : 0)) * catMultiplier;
+
+  return {
+    distanceKm: roadKm,
+    estimatedDurationMin,
+    suggestedMinTry: Math.round(baseFare * 0.9),
+    suggestedMaxTry: Math.round(baseFare * 1.15),
+    crossesBosphorus,
+  };
+}
+
 export const VEHICLE_REQUIREMENT_OPTIONS = [
   'Çocuk Koltuğu',
   'Geniş Bagaj',
@@ -203,6 +283,36 @@ export const AdminCommissionUpdateSchema = z.object({
   cancellationFeeTry: z.number().min(0).max(1000),
 });
 
+export const SendMatchMessageSchema = z.object({
+  body: z
+    .string()
+    .trim()
+    .min(1, 'Mesaj boş olamaz')
+    .max(400, 'Mesaj en fazla 400 karakter olabilir'),
+});
+
+export const UpdateTelemetrySchema = z.object({
+  progressPct: z.number().min(0).max(100),
+  lat: z.number().min(-90).max(90).optional(),
+  lng: z.number().min(-180).max(180).optional(),
+  speedKmh: z.number().min(0).max(200).optional().default(45),
+  statusNote: z.string().max(140).optional().default(''),
+});
+
+export const CreateSosAlertSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(4, 'Lütfen acil durum/güvenlik bildirim nedenini kısaca belirtin')
+    .max(500),
+  severity: z.enum(['HIGH', 'CRITICAL']).default('CRITICAL'),
+});
+
+export const ResolveSosAlertSchema = z.object({
+  status: z.enum(['ACKNOWLEDGED', 'RESOLVED']),
+  resolutionNotes: z.string().max(500).optional().default(''),
+});
+
 // ---- Response / DTO Interfaces ----
 
 /**
@@ -269,8 +379,11 @@ export interface RealtimeEventPayload<T = unknown> {
     | 'trip:matched'
     | 'trip:status_changed'
     | 'trip:cancelled'
+    | 'trip:telemetry_updated'
+    | 'match:message_created'
     | 'driver:document_reviewed'
-    | 'admin:alert';
+    | 'admin:alert'
+    | 'admin:sos_alert';
   timestamp: string;
   data: T;
 }

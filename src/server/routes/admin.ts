@@ -4,6 +4,7 @@ import {
   AdminCommissionUpdateSchema,
   AdminReviewDocumentSchema,
   DOCUMENT_TYPES,
+  ResolveSosAlertSchema,
 } from '../../shared/contracts.js';
 import {
   createDatabaseBackup,
@@ -58,6 +59,9 @@ export function createAdminRouter(db: SQLiteDB, hub: RealtimeHub): Router {
     const securityAlertsCount = Number(
       (db.prepare('SELECT COUNT(*) AS c FROM security_audit_logs').get() as Record<string, unknown>).c
     );
+    const openSosCount = Number(
+      (db.prepare("SELECT COUNT(*) AS c FROM sos_incidents WHERE status != 'RESOLVED'").get() as Record<string, unknown>).c
+    );
 
     const finRow = db
       .prepare(
@@ -91,6 +95,7 @@ export function createAdminRouter(db: SQLiteDB, hub: RealtimeHub): Router {
         completedTripsCount,
         openTicketsCount,
         securityAlertsCount,
+        openSosCount,
         capturedGrossTry: Math.round(Number(finRow.captured_gross) * 100) / 100,
         capturedCommissionTry: Math.round(Number(finRow.captured_commission) * 100) / 100,
         escrowHeldTry: Math.round(Number(finRow.escrow_held) * 100) / 100,
@@ -761,6 +766,90 @@ export function createAdminRouter(db: SQLiteDB, hub: RealtimeHub): Router {
       'attachment; filename="finansal-mutabakat-raporu.csv"'
     );
     res.send('\uFEFF' + header + lines.join('\n'));
+  });
+
+  router.get('/sos', (_req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT s.*,
+                u.full_name AS reporter_name, u.phone AS reporter_phone,
+                t.pickup_region, t.dropoff_region, t.status AS trip_status,
+                du.full_name AS driver_name, du.phone AS driver_phone,
+                v.plate_number
+         FROM sos_incidents s
+         JOIN users u ON u.id = s.reporter_id
+         JOIN trip_requests t ON t.id = s.trip_request_id
+         LEFT JOIN matches m ON m.id = s.match_id
+         LEFT JOIN users du ON du.id = m.driver_id
+         LEFT JOIN vehicles v ON v.driver_id = m.driver_id
+         ORDER BY CASE WHEN s.status = 'OPEN' THEN 0 WHEN s.status = 'ACKNOWLEDGED' THEN 1 ELSE 2 END, s.created_at DESC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    res.json({
+      ok: true,
+      incidents: rows.map((r) => ({
+        id: String(r.id),
+        tripRequestId: String(r.trip_request_id),
+        matchId: r.match_id ? String(r.match_id) : null,
+        reporterName: String(r.reporter_name),
+        reporterPhone: String(r.reporter_phone),
+        reporterRole: String(r.reporter_role),
+        severity: String(r.severity),
+        reason: String(r.reason),
+        status: String(r.status),
+        resolutionNotes: String(r.resolution_notes),
+        route: `${r.pickup_region} → ${r.dropoff_region}`,
+        tripStatus: String(r.trip_status),
+        driverName: r.driver_name ? String(r.driver_name) : null,
+        driverPhone: r.driver_phone ? String(r.driver_phone) : null,
+        plateNumber: r.plate_number ? String(r.plate_number) : null,
+        createdAt: String(r.created_at),
+        resolvedAt: r.resolved_at ? String(r.resolved_at) : null,
+      })),
+    });
+  });
+
+  router.patch('/sos/:id', (req, res, next) => {
+    try {
+      const input = ResolveSosAlertSchema.parse(req.body);
+      const sosId = req.params.id;
+      const nowIso = new Date().toISOString();
+
+      const upd = db
+        .prepare(
+          `UPDATE sos_incidents
+           SET status = ?, resolution_notes = ?, resolved_by = ?, resolved_at = CASE WHEN ? = 'RESOLVED' THEN ? ELSE resolved_at END, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          input.status,
+          input.resolutionNotes,
+          req.actor!.id,
+          input.status,
+          nowIso,
+          nowIso,
+          sosId
+        );
+
+      if (upd.changes === 0) {
+        throw new AppError(404, 'SOS_NOT_FOUND', 'Acil durum kaydı bulunamadı.');
+      }
+
+      logAuditEvent(db, {
+        actorId: req.actor!.id,
+        actorRole: 'ADMIN',
+        action: `SOS_INCIDENT_${input.status}`,
+        entityType: 'SOS_INCIDENT',
+        entityId: sosId,
+        metadata: { resolutionNotes: input.resolutionNotes },
+        ipAddress: req.reqMeta.ipAddress,
+      });
+
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
   });
 
   router.post('/system/backup', (req, res, next) => {

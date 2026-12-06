@@ -332,10 +332,52 @@ export function initializeSchema(db: SQLiteDB): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS match_messages (
+      id TEXT PRIMARY KEY,
+      match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+      trip_request_id TEXT NOT NULL REFERENCES trip_requests(id) ON DELETE CASCADE,
+      sender_id TEXT NOT NULL REFERENCES users(id),
+      sender_role TEXT NOT NULL CHECK (sender_role IN ('PASSENGER', 'DRIVER')),
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS trip_telemetry (
+      match_id TEXT PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+      trip_request_id TEXT NOT NULL UNIQUE REFERENCES trip_requests(id) ON DELETE CASCADE,
+      driver_id TEXT NOT NULL REFERENCES users(id),
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      progress_pct REAL NOT NULL DEFAULT 0,
+      remaining_km REAL NOT NULL DEFAULT 0,
+      remaining_eta_min INTEGER NOT NULL DEFAULT 0,
+      speed_kmh REAL NOT NULL DEFAULT 0,
+      status_note TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sos_incidents (
+      id TEXT PRIMARY KEY,
+      trip_request_id TEXT NOT NULL REFERENCES trip_requests(id),
+      match_id TEXT REFERENCES matches(id),
+      reporter_id TEXT NOT NULL REFERENCES users(id),
+      reporter_role TEXT NOT NULL CHECK (reporter_role IN ('PASSENGER', 'DRIVER')),
+      severity TEXT NOT NULL CHECK (severity IN ('HIGH', 'CRITICAL')),
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED')),
+      resolution_notes TEXT NOT NULL DEFAULT '',
+      resolved_by TEXT REFERENCES users(id),
+      resolved_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_trips_status_region ON trip_requests(status, pickup_region, vehicle_category);
     CREATE INDEX IF NOT EXISTS idx_apps_trip ON trip_applications(trip_request_id, status);
     CREATE INDEX IF NOT EXISTS idx_docs_driver ON driver_documents(driver_id, status);
     CREATE INDEX IF NOT EXISTS idx_sec_logs_created ON security_audit_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_match ON match_messages(match_id, created_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_sos_status ON sos_incidents(status, created_at DESC);
   `);
 
   // Ensure default platform settings exist

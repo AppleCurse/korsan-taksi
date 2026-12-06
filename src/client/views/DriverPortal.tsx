@@ -18,6 +18,8 @@ import {
   Star,
   Navigation,
   ExternalLink,
+  HelpCircle,
+  Download,
 } from 'lucide-react';
 import {
   DOCUMENT_TYPES,
@@ -30,6 +32,7 @@ import {
 import { apiRequest, buildAuthenticatedUrl } from '../lib/api.js';
 import { useRealtime } from '../lib/useRealtime.js';
 import { useToast } from '../components/ToastContext.js';
+import { ActiveMatchWorkspace } from '../components/ActiveMatchWorkspace.js';
 import type { AuthenticatedUser } from './AuthView.js';
 
 const DOC_LABELS: Record<string, string> = {
@@ -155,13 +158,36 @@ export function DriverPortal({
   onLogout: () => void;
 }) {
   const { notify } = useToast();
-  const [activeTab, setActiveTab] = useState<'POOL' | 'JOBS' | 'COMPLIANCE' | 'EARNINGS'>('POOL');
+  const [activeTab, setActiveTab] = useState<
+    'POOL' | 'JOBS' | 'COMPLIANCE' | 'EARNINGS' | 'SUPPORT'
+  >('POOL');
   const [driverData, setDriverData] = useState<DriverProfileResponse | null>(null);
   const [poolTrips, setPoolTrips] = useState<PublicPoolTripDTO[]>([]);
   const [matchedTrips, setMatchedTrips] = useState<DriverMatchedTrip[]>([]);
   const [applications, setApplications] = useState<DriverApplicationItem[]>([]);
   const [earnings, setEarnings] = useState<EarningsData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [realtimeSignal, setRealtimeSignal] = useState(0);
+
+  // Driver Support, Sessions & KVKK
+  const [tickets, setTickets] = useState<
+    Array<{
+      id: string;
+      category: string;
+      subject: string;
+      description: string;
+      status: string;
+      adminNotes: string;
+      createdAt: string;
+    }>
+  >([]);
+  const [sessions, setSessions] = useState<
+    Array<{ id: string; userAgent: string; ipAddress: string; createdAt: string; isCurrent: boolean }>
+  >([]);
+  const [ticketCategory, setTicketCategory] = useState('ODEME');
+  const [ticketSubject, setTicketSubject] = useState('');
+  const [ticketDescription, setTicketDescription] = useState('');
+  const [kvkkSummaryJson, setKvkkSummaryJson] = useState<string | null>(null);
 
   // Pool Filters
   const [filterRegion, setFilterRegion] = useState('');
@@ -233,14 +259,36 @@ export function DriverPortal({
         setPoolTrips(poolRes.trips);
       }
 
-      const [tRes, aRes, eRes] = await Promise.all([
+      const [tRes, aRes, eRes, tkRes, sesRes] = await Promise.all([
         apiRequest<{ trips: DriverMatchedTrip[] }>('/api/trips'),
         apiRequest<{ applications: DriverApplicationItem[] }>('/api/driver/applications'),
         apiRequest<EarningsData>('/api/driver/earnings'),
+        apiRequest<{
+          tickets: Array<{
+            id: string;
+            category: string;
+            subject: string;
+            description: string;
+            status: string;
+            adminNotes: string;
+            createdAt: string;
+          }>;
+        }>('/api/trips/tickets/mine'),
+        apiRequest<{
+          sessions: Array<{
+            id: string;
+            userAgent: string;
+            ipAddress: string;
+            createdAt: string;
+            isCurrent: boolean;
+          }>;
+        }>('/api/auth/sessions'),
       ]);
       setMatchedTrips(tRes.trips);
       setApplications(aRes.applications);
       setEarnings(eRes);
+      setTickets(tkRes.tickets);
+      setSessions(sesRes.sessions);
     } catch (err) {
       notify('error', 'Veri güncellenemedi', err instanceof Error ? err.message : '');
     } finally {
@@ -280,6 +328,9 @@ export function DriverPortal({
       refreshAll();
     } else if (ev.type === 'trip:cancelled' || ev.type === 'trip:status_changed') {
       refreshAll();
+      setRealtimeSignal((n) => n + 1);
+    } else if (ev.type === 'match:message_created' || ev.type === 'trip:telemetry_updated') {
+      setRealtimeSignal((n) => n + 1);
     }
   });
 
@@ -560,6 +611,7 @@ export function DriverPortal({
             { id: 'JOBS', label: `Aktif İş & Başvurularım (${activeJobs.length})`, icon: Navigation },
             { id: 'COMPLIANCE', label: 'Araç & Yasal Belgeler', icon: FileCheck2 },
             { id: 'EARNINGS', label: 'Kazanç & Hakediş', icon: Wallet },
+            { id: 'SUPPORT', label: 'Destek & KVKK', icon: HelpCircle },
           ].map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;
@@ -960,7 +1012,18 @@ export function DriverPortal({
                             )}
                           </div>
 
-                          {job.status !== 'IN_PROGRESS' && (
+                        <ActiveMatchWorkspace
+                          tripId={job.id}
+                          pickupRegion={job.pickupRegion}
+                          dropoffRegion={job.dropoffRegion}
+                          vehicleCategory={job.vehicleCategory as VehicleCategory}
+                          tripStatus={job.status}
+                          viewerRole="DRIVER"
+                          currentUserId={user.id}
+                          realtimeSignal={realtimeSignal}
+                        />
+
+                        {job.status !== 'IN_PROGRESS' && (
                             <button
                               type="button"
                               onClick={() => handleDriverCancelMatch(job.id)}
@@ -1383,6 +1446,177 @@ export function DriverPortal({
                       </table>
                     </div>
                   )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 5: DRIVER SUPPORT, SESSIONS & KVKK */}
+            {activeTab === 'SUPPORT' && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="bg-white rounded-3xl border border-slate-200 p-6 space-y-4">
+                  <h3 className="text-base font-bold text-slate-900">
+                    Sürücü Operasyon Destek & İtiraz Talebi
+                  </h3>
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      try {
+                        await apiRequest('/api/trips/tickets/create', {
+                          method: 'POST',
+                          body: {
+                            category: ticketCategory,
+                            subject: ticketSubject,
+                            description: ticketDescription,
+                          },
+                        });
+                        notify('success', 'Destek Talebiniz Oluşturuldu');
+                        setTicketSubject('');
+                        setTicketDescription('');
+                        refreshAll();
+                      } catch (err) {
+                        notify(
+                          'error',
+                          'Talep gönderilemedi',
+                          err instanceof Error ? err.message : ''
+                        );
+                      }
+                    }}
+                    className="space-y-3"
+                  >
+                    <select
+                      value={ticketCategory}
+                      onChange={(e) => setTicketCategory(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white"
+                    >
+                      <option value="ODEME">Hakediş / Komisyon Mutabakatı</option>
+                      <option value="YOLCU_DAVRANISI">Yolcu Davranışı / Kurallar</option>
+                      <option value="GUVENLIK">Güvenlik Bildirimi</option>
+                      <option value="TEKNIK">Belge / Teknik Sorun</option>
+                      <option value="DIGER">Diğer</option>
+                    </select>
+                    <input
+                      type="text"
+                      required
+                      minLength={4}
+                      value={ticketSubject}
+                      onChange={(e) => setTicketSubject(e.target.value)}
+                      placeholder="Konu başlığı..."
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                    <textarea
+                      rows={3}
+                      required
+                      minLength={10}
+                      value={ticketDescription}
+                      onChange={(e) => setTicketDescription(e.target.value)}
+                      placeholder="Detaylı açıklamanız..."
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold px-4 py-2 text-xs"
+                    >
+                      Operasyon Merkezine Gönder
+                    </button>
+                  </form>
+
+                  <div className="space-y-2 pt-3 border-t border-slate-100">
+                    <h4 className="text-xs font-bold text-slate-700 uppercase">
+                      Geçmiş Destek Taleplerim ({tickets.length})
+                    </h4>
+                    {tickets.length === 0 ? (
+                      <p className="text-xs text-slate-400">Henüz destek talebiniz bulunmuyor.</p>
+                    ) : (
+                      tickets.map((tk) => (
+                        <div
+                          key={tk.id}
+                          className="rounded-xl border border-slate-200 p-3 text-xs space-y-1"
+                        >
+                          <div className="flex justify-between font-bold text-slate-900">
+                            <span>{tk.subject}</span>
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100">
+                              {tk.status}
+                            </span>
+                          </div>
+                          <p className="text-slate-600">{tk.description}</p>
+                          {tk.adminNotes && (
+                            <p className="text-emerald-700 font-medium">
+                              Operasyon Yanıtı: {tk.adminNotes}
+                            </p>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-3xl border border-slate-200 p-6 space-y-5">
+                  <div className="space-y-2">
+                    <h3 className="text-base font-bold text-slate-900">Aktif Cihaz Oturumları</h3>
+                    {sessions.map((s) => (
+                      <div
+                        key={s.id}
+                        className="rounded-xl border border-slate-200 p-3 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">
+                            {s.isCurrent ? 'Bu Cihaz (Aktif)' : s.userAgent || 'Tarayıcı Oturumu'}
+                          </div>
+                          <div className="text-slate-500">IP: {s.ipAddress}</div>
+                        </div>
+                        {!s.isCurrent && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiRequest(`/api/auth/sessions/${s.id}`, { method: 'DELETE' });
+                              refreshAll();
+                            }}
+                            className="text-rose-600 font-semibold hover:underline shrink-0"
+                          >
+                            Sonlandır
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="pt-4 border-t border-slate-100 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-bold text-slate-900">
+                          KVKK m.11 Sürücü Kişisel Veri Özeti
+                        </h4>
+                        <p className="text-[11px] text-slate-500">
+                          Profil, yasal belge meta verileri ve hakediş kayıtlarınızı görüntüleyin.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const data = await apiRequest('/api/auth/kvkk-export');
+                            setKvkkSummaryJson(JSON.stringify(data, null, 2));
+                            notify('success', 'KVKK Veri Özetiniz Hazırlandı');
+                          } catch (err) {
+                            notify(
+                              'error',
+                              'Veri özeti alınamadı',
+                              err instanceof Error ? err.message : ''
+                            );
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 px-3 py-2 text-xs font-semibold shrink-0"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Verilerimi Göster
+                      </button>
+                    </div>
+                    {kvkkSummaryJson && (
+                      <pre className="rounded-xl bg-slate-950 text-emerald-300 p-3 text-[11px] max-h-48 overflow-auto font-mono">
+                        {kvkkSummaryJson}
+                      </pre>
+                    )}
+                  </div>
                 </div>
               </div>
             )}

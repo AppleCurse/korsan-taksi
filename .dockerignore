@@ -1,0 +1,15 @@
+node_modules/
+dist/
+build/
+coverage/
+.git/
+data/*.sqlite
+data/*.sqlite-shm
+data/*.sqlite-wal
+uploads/*
+!uploads/.gitkeep
+backups/*
+!backups/.gitkeep
+.env
+.env.local
+*.log

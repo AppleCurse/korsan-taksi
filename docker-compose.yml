@@ -1,0 +1,23 @@
+services:
+  rota-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rota-marketplace
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOST: 0.0.0.0
+      PAYMENT_ENV: ${PAYMENT_ENV:-test}
+      ALLOW_LIVE_COMMERCIAL: ${ALLOW_LIVE_COMMERCIAL:-false}
+      SKIP_SEED: ${SKIP_SEED:-false}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      IYZICO_API_KEY: ${IYZICO_API_KEY:-}
+      IYZICO_SECRET_KEY: ${IYZICO_SECRET_KEY:-}
+    volumes:
+      - ./data:/app/data
+      - ./uploads:/app/uploads
+      - ./backups:/app/backups

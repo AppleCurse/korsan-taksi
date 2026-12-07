@@ -15,6 +15,7 @@ import { apiRequest, ApiClientError, setStoredSessionToken } from '../lib/api.js
 import { useToast } from '../components/ToastContext.js';
 import type { UserRole } from '../../shared/contracts.js';
 import heroFleetImg from '../assets/istanbul-fleet.jpg';
+import { GtaIstanbulMap } from '../components/GtaIstanbulMap.js';
 
 export interface AuthenticatedUser {
   id: string;
@@ -383,89 +384,39 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
             </div>
           </div>
 
-          {/* Ready Fleet Classes + Interactive Istanbul Map */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-            {/* Fleet Classes */}
-            <div className="md:col-span-7 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-yellow-400" />
-                  Hazır Bekleyen Araç Sınıfları
-                </span>
-                <span className="text-[11px] text-slate-400">Anlık müsaitlik</span>
-              </div>
-              <div className="space-y-2">
-                {FLEET_CLASSES.map((item) => (
-                  <div
-                    key={item.name}
-                    className="rounded-2xl bg-[#10121A] border border-white/[0.08] hover:border-yellow-400/35 px-4 py-3 flex items-center justify-between gap-3 transition"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${item.accent}`}>
-                          {item.tag}
-                        </span>
-                        <span className="text-sm font-bold text-white">{item.name}</span>
-                      </div>
-                      <p className="text-xs text-slate-400 mt-1 truncate">{item.models}</p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div className="font-mono-hud text-xs font-bold text-yellow-300">{item.plate}</div>
-                      <div className="text-[11px] text-slate-400">{item.zone}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
+          {/* Interactive GTA Top-Down Istanbul Taxi & Passenger Mission Map */}
+          <GtaIstanbulMap />
+
+          {/* Ready Fleet Classes (3-column) */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-yellow-400" />
+                Hazır Bekleyen Araç Sınıfları
+              </span>
+              <span className="text-[11px] text-slate-400">Anlık müsaitlik</span>
             </div>
-
-            {/* Live Istanbul Map */}
-            <div className="md:col-span-5 rounded-2xl bg-[#10121A] border border-white/[0.08] p-3.5 flex flex-col justify-between">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Navigation className="w-3.5 h-3.5 text-yellow-400" />
-                  İstanbul Canlı Harita
-                </span>
-                <span className="text-[10px] font-mono-hud text-yellow-300">CANLI AKIŞ</span>
-              </div>
-              <svg viewBox="0 0 260 175" className="w-full h-auto rounded-xl bg-[#07090F] border border-white/[0.05]">
-                <defs>
-                  <linearGradient id="bosphorusGold" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#1e293b" stopOpacity="0.9" />
-                    <stop offset="100%" stopColor="#0f172a" stopOpacity="0.95" />
-                  </linearGradient>
-                </defs>
-                {/* Bosphorus */}
-                <path
-                  d="M 135 0 C 125 40, 145 72, 130 105 C 120 132, 134 156, 124 175 L 152 175 C 160 152, 146 128, 158 100 C 168 68, 150 38, 162 0 Z"
-                  fill="url(#bosphorusGold)"
-                />
-                {/* Moving Taxi Routes */}
-                <path d="M 185 120 Q 125 55 48 36" fill="none" stroke="#FACC15" strokeWidth="2" className="animate-dash-flow" />
-                <path d="M 108 75 Q 155 90 205 112" fill="none" stroke="#38BDF8" strokeWidth="1.75" className="animate-dash-flow" />
-                <path d="M 96 106 Q 170 115 228 145" fill="none" stroke="#F59E0B" strokeWidth="1.5" className="animate-dash-flow" />
-
-                {/* Taxis & Districts */}
-                <circle cx="48" cy="36" r="4.5" fill="#38BDF8" />
-                <text x="56" y="39" fill="#CBD5E1" fontSize="8.5" fontWeight="600">İST Havalimanı</text>
-
-                <circle cx="108" cy="75" r="5" fill="#FACC15" />
-                <text x="58" y="72" fill="#FEF08A" fontSize="9" fontWeight="700">Beşiktaş</text>
-
-                <circle cx="96" cy="106" r="4" fill="#F59E0B" />
-                <text x="54" y="118" fill="#E2E8F0" fontSize="8">Taksim</text>
-
-                <circle cx="185" cy="120" r="5.5" fill="#FACC15" />
-                <text x="194" y="124" fill="#FEF08A" fontSize="9" fontWeight="700">Kadıköy</text>
-
-                <circle cx="205" cy="112" r="4" fill="#38BDF8" />
-                <text x="208" y="105" fill="#CBD5E1" fontSize="8">Ataşehir</text>
-
-                <circle cx="228" cy="145" r="4" fill="#F59E0B" />
-                <text x="200" y="162" fill="#CBD5E1" fontSize="8">SAW</text>
-              </svg>
-              <p className="text-[11px] text-slate-400 mt-2">
-                Anadolu & Avrupa yakasında müsait araçlar anlık eşleşmeye hazır.
-              </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {FLEET_CLASSES.map((item) => (
+                <div
+                  key={item.name}
+                  className="rounded-2xl bg-[#10121A] border border-white/[0.08] hover:border-yellow-400/40 p-3.5 flex flex-col justify-between gap-2 transition"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${item.accent}`}>
+                      {item.tag}
+                    </span>
+                    <span className="font-mono-hud text-[11px] font-bold text-yellow-300">{item.plate}</span>
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-white">{item.name}</div>
+                    <p className="text-[11px] text-slate-400 mt-0.5 truncate">{item.models}</p>
+                  </div>
+                  <div className="text-[11px] text-slate-300 font-medium pt-1 border-t border-white/[0.06]">
+                    📍 {item.zone}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
 

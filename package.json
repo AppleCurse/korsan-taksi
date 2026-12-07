@@ -5,12 +5,12 @@
   "type": "module",
   "description": "Dijital Ulaşım Aracılık Pazaryeri - Yolcu, Belgeli Sürücü ve Operasyon Merkezi",
   "scripts": {
-    "dev": "NODE_NO_WARNINGS=1 tsx src/server/index.ts",
+    "dev": "tsx src/server/index.ts",
     "build": "vite build && tsc -p tsconfig.server.json",
-    "start": "NODE_NO_WARNINGS=1 NODE_ENV=production node dist/server/server/index.js",
-    "seed": "NODE_NO_WARNINGS=1 tsx src/server/db/seed-cli.ts",
-    "test": "NODE_NO_WARNINGS=1 vitest run",
-    "test:watch": "NODE_NO_WARNINGS=1 vitest",
+    "start": "node --no-warnings --input-type=module -e \"process.env.NODE_ENV='production'; await import('./dist/server/server/index.js')\"",
+    "seed": "tsx src/server/db/seed-cli.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

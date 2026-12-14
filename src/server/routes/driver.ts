@@ -38,7 +38,7 @@ const upload = multer({
 export function createDriverRouter(db: SQLiteDB, hub: RealtimeHub, uploadRoot?: string): Router {
   const router = Router();
   const requireAuth = createAuthMiddleware(db);
-  const resolvedUploadDir = uploadRoot ?? path.resolve(process.cwd(), 'uploads');
+  const resolvedUploadDir = uploadRoot ?? process.env.UPLOAD_DIR ?? path.resolve(process.cwd(), 'uploads');
   fs.mkdirSync(resolvedUploadDir, { recursive: true });
 
   router.get('/profile', requireAuth, requireRoles(db, 'DRIVER'), (req, res) => {

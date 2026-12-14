@@ -8,18 +8,20 @@ import { createDriverRouter } from './routes/driver.js';
 import { createTripsRouter } from './routes/trips.js';
 import { createAdminRouter } from './routes/admin.js';
 import { paymentProvider } from './services/paymentProvider.js';
+import type { SmsSender } from './services/smsProvider.js';
 import { ISTANBUL_REGIONS, VEHICLE_CATEGORIES, VEHICLE_REQUIREMENT_OPTIONS } from '../shared/contracts.js';
 
 export interface CreateAppOptions {
   db: SQLiteDB;
   uploadDir?: string;
+  smsSender?: SmsSender;
 }
 
 export function createMarketplaceApp(options: CreateAppOptions): {
   app: Express;
   hub: RealtimeHub;
 } {
-  const { db, uploadDir } = options;
+  const { db, uploadDir, smsSender } = options;
   const app = express();
   const hub = new RealtimeHub(db);
 
@@ -60,7 +62,7 @@ export function createMarketplaceApp(options: CreateAppOptions): {
     });
   });
 
-  app.use('/api/auth', createAuthRouter(db));
+  app.use('/api/auth', createAuthRouter(db, smsSender));
   app.use('/api/driver', createDriverRouter(db, hub, uploadDir));
   app.use('/api/trips', createTripsRouter(db, hub));
   app.use('/api/admin', createAdminRouter(db, hub));

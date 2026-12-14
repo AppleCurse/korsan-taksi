@@ -4,6 +4,33 @@ import { DOCUMENT_TYPES } from '../../shared/contracts.js';
 import { runImmediateTransaction, type SQLiteDB } from './database.js';
 import { createId, hashPassword, maskIban, sha256 } from '../services/security.js';
 
+export function bootstrapAdminFromEnv(db: SQLiteDB): boolean {
+  const email = process.env.ADMIN_BOOTSTRAP_EMAIL?.trim().toLowerCase();
+  const password = process.env.ADMIN_BOOTSTRAP_PASSWORD;
+  const fullName = process.env.ADMIN_BOOTSTRAP_NAME?.trim() || 'ROTA Sistem Yöneticisi';
+  const phone = process.env.ADMIN_BOOTSTRAP_PHONE?.trim() || '+905000000000';
+
+  if (!email || !password || password.length < 8) {
+    return false;
+  }
+
+  const existingAdmin = db.prepare("SELECT id FROM users WHERE role = 'ADMIN' LIMIT 1").get();
+  if (existingAdmin) {
+    return false;
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO users (
+       id, role, full_name, email, phone, password_hash,
+       email_verified, phone_verified, status, rating_avg, rating_count,
+       kvkk_consent_at, created_at, updated_at
+     ) VALUES (?, 'ADMIN', ?, ?, ?, ?, 1, 1, 'ACTIVE', 5.0, 0, ?, ?, ?)`
+  ).run(createId('usr_adm'), fullName, email, phone, hashPassword(password), now, now, now);
+
+  return true;
+}
+
 export function seedPilotData(db: SQLiteDB, uploadDir?: string): void {
   const existingAdmin = db
     .prepare('SELECT id FROM users WHERE email = ?')

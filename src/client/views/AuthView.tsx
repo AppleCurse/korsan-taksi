@@ -379,7 +379,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                 </div>
               </div>
               <span className="text-[11px] font-mono-hud font-bold text-yellow-300 bg-yellow-400/10 border border-yellow-400/25 px-2.5 py-1 rounded-full shrink-0">
-                {activeFeed.eta}
+                Örnek Akış · {activeFeed.eta}
               </span>
             </div>
           </div>

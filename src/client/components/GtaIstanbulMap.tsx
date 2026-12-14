@@ -162,7 +162,7 @@ export function GtaIstanbulMap() {
         <div className="flex items-center gap-2">
           <span className="h-2.5 w-2.5 rounded-full bg-yellow-400 animate-ping" />
           <span className="font-display text-xs sm:text-sm font-extrabold tracking-wide text-white uppercase">
-            İstanbul Canlı Görev & Taksi Haritası
+            İstanbul Örnek Görev & Taksi Haritası
           </span>
         </div>
         <div className="flex items-center gap-3 text-[10px] font-semibold">

@@ -152,18 +152,30 @@ export function createAuthRouter(db: SQLiteDB): Router {
       const sessionExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
       const now = new Date().toISOString();
 
+      const verifiedChannel = String(codeRow.channel) === 'PHONE' ? 'PHONE' : 'EMAIL';
+
       runImmediateTransaction(db, () => {
         db.prepare('UPDATE verification_codes SET consumed_at = ? WHERE id = ?').run(
           now,
           String(codeRow.id)
         );
-        db.prepare(
-          `UPDATE users
-           SET email_verified = 1, phone_verified = 1,
-               status = CASE WHEN status = 'PENDING_VERIFICATION' THEN 'ACTIVE' ELSE status END,
-               updated_at = ?
-           WHERE id = ?`
-        ).run(now, String(user.id));
+        if (verifiedChannel === 'EMAIL') {
+          db.prepare(
+            `UPDATE users
+             SET email_verified = 1,
+                 status = CASE WHEN status = 'PENDING_VERIFICATION' THEN 'ACTIVE' ELSE status END,
+                 updated_at = ?
+             WHERE id = ?`
+          ).run(now, String(user.id));
+        } else {
+          db.prepare(
+            `UPDATE users
+             SET phone_verified = 1,
+                 status = CASE WHEN status = 'PENDING_VERIFICATION' THEN 'ACTIVE' ELSE status END,
+                 updated_at = ?
+             WHERE id = ?`
+          ).run(now, String(user.id));
+        }
 
         db.prepare(
           `INSERT INTO sessions (id, user_id, token_hash, user_agent, ip_address, expires_at, created_at)
@@ -181,12 +193,16 @@ export function createAuthRouter(db: SQLiteDB): Router {
         logAuditEvent(db, {
           actorId: String(user.id),
           actorRole: String(user.role),
-          action: 'CONTACT_VERIFIED',
+          action: verifiedChannel === 'PHONE' ? 'PHONE_VERIFIED' : 'EMAIL_VERIFIED',
           entityType: 'USER',
           entityId: String(user.id),
           ipAddress: req.reqMeta.ipAddress,
         });
       });
+
+      const updatedUser = db
+        .prepare('SELECT email_verified, phone_verified, status FROM users WHERE id = ?')
+        .get(String(user.id)) as { email_verified: number; phone_verified: number; status: string };
 
       res.cookie('ua_session', rawSessionToken, {
         httpOnly: true,
@@ -197,6 +213,7 @@ export function createAuthRouter(db: SQLiteDB): Router {
 
       res.json({
         ok: true,
+        verifiedChannel,
         sessionToken: rawSessionToken,
         user: {
           id: String(user.id),
@@ -204,10 +221,53 @@ export function createAuthRouter(db: SQLiteDB): Router {
           fullName: String(user.full_name),
           email: String(user.email),
           phone: String(user.phone),
-          status: 'ACTIVE',
-          emailVerified: true,
-          phoneVerified: true,
+          status: updatedUser.status,
+          emailVerified: Boolean(updatedUser.email_verified),
+          phoneVerified: Boolean(updatedUser.phone_verified),
         },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/request-phone-verification', requireAuth, authRateLimit, (req, res, next) => {
+    try {
+      const actor = req.actor!;
+      const userRow = db
+        .prepare('SELECT id, phone, phone_verified FROM users WHERE id = ?')
+        .get(actor.id) as { id: string; phone: string; phone_verified: number } | undefined;
+
+      if (!userRow) {
+        throw new AppError(404, 'USER_NOT_FOUND', 'Kullanıcı bulunamadı.');
+      }
+      if (userRow.phone_verified === 1) {
+        res.json({ ok: true, alreadyVerified: true, message: 'Telefon numaranız zaten doğrulanmış.' });
+        return;
+      }
+
+      const rawCode = generateNumericCode(6);
+      const now = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+      db.prepare(
+        `INSERT INTO verification_codes (id, user_id, channel, target, code_hash, expires_at, created_at)
+         VALUES (?, ?, 'PHONE', ?, ?, ?, ?)`
+      ).run(createId('otp'), actor.id, userRow.phone, sha256(rawCode), expiresAt, now);
+
+      logAuditEvent(db, {
+        actorId: actor.id,
+        actorRole: actor.role,
+        action: 'PHONE_OTP_ISSUED',
+        entityType: 'USER',
+        entityId: actor.id,
+        ipAddress: req.reqMeta.ipAddress,
+      });
+
+      res.json({
+        ok: true,
+        message: 'Telefon doğrulama kodu oluşturuldu.',
+        ...(process.env.NODE_ENV !== 'production' ? { pilotTestPhoneCode: rawCode } : {}),
       });
     } catch (err) {
       next(err);

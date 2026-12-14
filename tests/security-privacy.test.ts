@@ -307,4 +307,46 @@ describe('Gizlilik, Veri Erişim İzinleri ve Güvenlik Kontrolleri (FAZ 7 & FAZ
     expect(lastStatus).toBe(429);
     expect(lastCode).toBe('RATE_LIMIT_EXCEEDED');
   });
+
+  it('E-posta OTP doğrulaması telefonu otomatik doğrulamaz; telefon ayrı OTP ile doğrulanır', async () => {
+    const regRes = await request(ctx.baseUrl)
+      .post('/api/auth/register')
+      .send({
+        role: 'PASSENGER',
+        fullName: 'Ayşe Test',
+        email: 'ayse.otp@yolcu.test',
+        phone: '+905391112233',
+        password: 'GucluSifre123!',
+        kvkkConsent: true,
+      })
+      .expect(201);
+
+    const emailOtp = regRes.body.pilotTestVerificationCode as string;
+    const verifyEmailRes = await request(ctx.baseUrl)
+      .post('/api/auth/verify-contact')
+      .send({ email: 'ayse.otp@yolcu.test', code: emailOtp })
+      .expect(200);
+
+    expect(verifyEmailRes.body.verifiedChannel).toBe('EMAIL');
+    expect(verifyEmailRes.body.user.emailVerified).toBe(true);
+    expect(verifyEmailRes.body.user.phoneVerified).toBe(false);
+
+    const token = verifyEmailRes.body.sessionToken as string;
+    const phoneOtpReq = await request(ctx.baseUrl)
+      .post('/api/auth/request-phone-verification')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    const phoneOtp = phoneOtpReq.body.pilotTestPhoneCode as string;
+    expect(phoneOtp).toMatch(/^\d{6}$/);
+
+    const verifyPhoneRes = await request(ctx.baseUrl)
+      .post('/api/auth/verify-contact')
+      .send({ email: 'ayse.otp@yolcu.test', code: phoneOtp })
+      .expect(200);
+
+    expect(verifyPhoneRes.body.verifiedChannel).toBe('PHONE');
+    expect(verifyPhoneRes.body.user.emailVerified).toBe(true);
+    expect(verifyPhoneRes.body.user.phoneVerified).toBe(true);
+  });
 });

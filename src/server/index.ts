@@ -3,7 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
 import { createDatabase } from './db/database.js';
-import { seedPilotData } from './db/seed.js';
+import { bootstrapAdminFromEnv, seedPilotData } from './db/seed.js';
 import { createMarketplaceApp } from './app.js';
 
 async function bootstrap() {
@@ -15,6 +15,7 @@ async function bootstrap() {
   if (process.env.SKIP_SEED !== 'true') {
     seedPilotData(db);
   }
+  bootstrapAdminFromEnv(db);
 
   const { app, hub } = createMarketplaceApp({ db });
   const server = http.createServer(app);

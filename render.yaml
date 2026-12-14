@@ -12,8 +12,12 @@ services:
       - key: VITE_ENABLE_DEMO
         value: "false"
       - key: SKIP_SEED
-        value: "false"
+        value: "true"
       - key: PAYMENT_ENV
         value: test
       - key: ALLOW_LIVE_COMMERCIAL
         value: "false"
+      - key: ADMIN_BOOTSTRAP_EMAIL
+        sync: false
+      - key: ADMIN_BOOTSTRAP_PASSWORD
+        sync: false

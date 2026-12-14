@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: rota-ulasim-pazaryeri
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: VITE_ENABLE_DEMO
+        value: "false"
+      - key: SKIP_SEED
+        value: "false"
+      - key: PAYMENT_ENV
+        value: test
+      - key: ALLOW_LIVE_COMMERCIAL
+        value: "false"

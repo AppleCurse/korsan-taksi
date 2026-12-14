@@ -9,6 +9,9 @@ RUN npm ci
 COPY tsconfig.json tsconfig.server.json vite.config.ts index.html ./
 COPY src ./src
 
+ARG VITE_ENABLE_DEMO=false
+ENV VITE_ENABLE_DEMO=$VITE_ENABLE_DEMO
+
 RUN npm run build
 
 # Stage 2: Production runtime

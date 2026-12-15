@@ -4,31 +4,54 @@ import { DOCUMENT_TYPES } from '../../shared/contracts.js';
 import { runImmediateTransaction, type SQLiteDB } from './database.js';
 import { createId, hashPassword, maskIban, sha256 } from '../services/security.js';
 
-export function bootstrapAdminFromEnv(db: SQLiteDB): boolean {
+export interface AdminBootstrapResult {
+  created: boolean;
+  reason: 'CREATED' | 'MISSING_ENV' | 'ADMIN_ALREADY_EXISTS' | 'CONFLICT_WITH_EXISTING_USER';
+  adminId?: string;
+}
+
+export function bootstrapAdminFromEnv(db: SQLiteDB): AdminBootstrapResult {
   const email = process.env.ADMIN_BOOTSTRAP_EMAIL?.trim().toLowerCase();
   const password = process.env.ADMIN_BOOTSTRAP_PASSWORD;
   const fullName = process.env.ADMIN_BOOTSTRAP_NAME?.trim() || 'ROTA Sistem Yöneticisi';
-  const phone = process.env.ADMIN_BOOTSTRAP_PHONE?.trim() || '+905000000000';
+  const phone = process.env.ADMIN_BOOTSTRAP_PHONE?.trim();
 
-  if (!email || !password || password.length < 8) {
-    return false;
+  if (!email || !password || password.length < 8 || !phone || !/^\+[1-9]\d{7,14}$/.test(phone)) {
+    return { created: false, reason: 'MISSING_ENV' };
   }
 
-  const existingAdmin = db.prepare("SELECT id FROM users WHERE role = 'ADMIN' LIMIT 1").get();
-  if (existingAdmin) {
-    return false;
-  }
+  return runImmediateTransaction(db, () => {
+    const existingAdmin = db.prepare("SELECT id FROM users WHERE role = 'ADMIN' LIMIT 1").get() as
+      | { id: string }
+      | undefined;
+    if (existingAdmin) {
+      return { created: false, reason: 'ADMIN_ALREADY_EXISTS' as const, adminId: existingAdmin.id };
+    }
 
-  const now = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO users (
-       id, role, full_name, email, phone, password_hash,
-       email_verified, phone_verified, status, rating_avg, rating_count,
-       kvkk_consent_at, created_at, updated_at
-     ) VALUES (?, 'ADMIN', ?, ?, ?, ?, 1, 1, 'ACTIVE', 5.0, 0, ?, ?, ?)`
-  ).run(createId('usr_adm'), fullName, email, phone, hashPassword(password), now, now, now);
+    const conflictUser = db
+      .prepare('SELECT id, role FROM users WHERE email = ? OR phone = ? LIMIT 1')
+      .get(email, phone) as { id: string; role: string } | undefined;
+    if (conflictUser) {
+      return { created: false, reason: 'CONFLICT_WITH_EXISTING_USER' as const };
+    }
 
-  return true;
+    const adminId = createId('usr_adm');
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO users (
+         id, role, full_name, email, phone, password_hash,
+         email_verified, phone_verified, status, rating_avg, rating_count,
+         kvkk_consent_at, created_at, updated_at
+       ) VALUES (?, 'ADMIN', ?, ?, ?, ?, 1, 1, 'ACTIVE', 5.0, 0, ?, ?, ?)`
+    ).run(adminId, fullName, email, phone, hashPassword(password), now, now, now);
+
+    db.prepare(
+      `INSERT INTO audit_logs (id, actor_id, actor_role, action, entity_type, entity_id, metadata_json, ip_address, created_at)
+       VALUES (?, ?, 'ADMIN', 'ADMIN_BOOTSTRAPPED', 'USER', ?, ?, '127.0.0.1', ?)`
+    ).run(createId('aud'), adminId, adminId, JSON.stringify({ email }), now);
+
+    return { created: true, reason: 'CREATED' as const, adminId };
+  });
 }
 
 export function seedPilotData(db: SQLiteDB, uploadDir?: string): void {

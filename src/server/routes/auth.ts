@@ -17,9 +17,10 @@ import {
   verifyPassword,
 } from '../services/security.js';
 import { logAuditEvent, logSecurityEvent } from '../services/privacyGuard.js';
+import { defaultSmsSender, type SmsSender } from '../services/smsProvider.js';
 import { createAuthMiddleware, globalRateLimiter } from '../middleware/authMiddleware.js';
 
-export function createAuthRouter(db: SQLiteDB): Router {
+export function createAuthRouter(db: SQLiteDB, smsSender: SmsSender = defaultSmsSender): Router {
   const router = Router();
   const requireAuth = createAuthMiddleware(db);
   const authRateLimit = globalRateLimiter.middleware({
@@ -231,7 +232,7 @@ export function createAuthRouter(db: SQLiteDB): Router {
     }
   });
 
-  router.post('/request-phone-verification', requireAuth, authRateLimit, (req, res, next) => {
+  router.post('/request-phone-verification', requireAuth, authRateLimit, async (req, res, next) => {
     try {
       const actor = req.actor!;
       const userRow = db
@@ -246,9 +247,47 @@ export function createAuthRouter(db: SQLiteDB): Router {
         return;
       }
 
+      const lastPhoneOtp = db
+        .prepare(
+          `SELECT created_at FROM verification_codes
+           WHERE user_id = ? AND channel = 'PHONE'
+           ORDER BY created_at DESC LIMIT 1`
+        )
+        .get(actor.id) as { created_at: string } | undefined;
+
+      if (lastPhoneOtp && Date.now() - Date.parse(lastPhoneOtp.created_at) < 60_000) {
+        throw new AppError(
+          429,
+          'OTP_RESEND_COOLDOWN',
+          'Yeni SMS doğrulama kodu istemek için lütfen 60 saniye bekleyin.'
+        );
+      }
+
+      const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      const hourlyCount = Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS c FROM verification_codes
+               WHERE user_id = ? AND channel = 'PHONE' AND created_at >= ?`
+            )
+            .get(actor.id, oneHourAgo) as Record<string, unknown>
+        ).c
+      );
+
+      if (hourlyCount >= 5) {
+        throw new AppError(
+          429,
+          'RATE_LIMIT_EXCEEDED',
+          'Saatlik SMS doğrulama limiti (5) aşıldı. Lütfen daha sonra tekrar deneyin.'
+        );
+      }
+
       const rawCode = generateNumericCode(6);
+      const delivery = await smsSender.sendOtp(userRow.phone, rawCode);
+
       const now = new Date().toISOString();
-      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
       db.prepare(
         `INSERT INTO verification_codes (id, user_id, channel, target, code_hash, expires_at, created_at)
@@ -261,12 +300,14 @@ export function createAuthRouter(db: SQLiteDB): Router {
         action: 'PHONE_OTP_ISSUED',
         entityType: 'USER',
         entityId: actor.id,
+        metadata: { provider: delivery.provider, messageId: delivery.messageId },
         ipAddress: req.reqMeta.ipAddress,
       });
 
       res.json({
         ok: true,
-        message: 'Telefon doğrulama kodu oluşturuldu.',
+        provider: delivery.provider,
+        message: 'Doğrulama kodu telefon numaranıza SMS olarak gönderildi.',
         ...(process.env.NODE_ENV !== 'production' ? { pilotTestPhoneCode: rawCode } : {}),
       });
     } catch (err) {

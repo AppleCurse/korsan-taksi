@@ -2,8 +2,12 @@ services:
   - type: web
     name: rota-ulasim-pazaryeri
     runtime: docker
-    plan: free
+    plan: starter
     healthCheckPath: /api/health
+    disk:
+      name: rota-persistent-data
+      mountPath: /var/data
+      sizeGB: 5
     envVars:
       - key: NODE_ENV
         value: production
@@ -13,11 +17,21 @@ services:
         value: "false"
       - key: SKIP_SEED
         value: "true"
+      - key: DB_PATH
+        value: /var/data/marketplace.sqlite
+      - key: UPLOAD_DIR
+        value: /var/data/uploads
+      - key: BACKUP_DIR
+        value: /var/data/backups
       - key: PAYMENT_ENV
         value: test
       - key: ALLOW_LIVE_COMMERCIAL
         value: "false"
+      - key: SMS_PROVIDER
+        sync: false
       - key: ADMIN_BOOTSTRAP_EMAIL
         sync: false
       - key: ADMIN_BOOTSTRAP_PASSWORD
+        sync: false
+      - key: ADMIN_BOOTSTRAP_PHONE
         sync: false

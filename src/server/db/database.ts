@@ -406,7 +406,7 @@ export function createDatabaseBackup(db: SQLiteDB, targetDir?: string): {
   sizeBytes: number;
   createdAt: string;
 } {
-  const dir = targetDir ?? path.resolve(process.cwd(), 'backups');
+  const dir = targetDir ?? process.env.BACKUP_DIR ?? path.resolve(process.cwd(), 'backups');
   fs.mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupPath = path.join(dir, `marketplace-backup-${stamp}.sqlite`);
